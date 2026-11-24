@@ -1,12 +1,13 @@
 """Registro en vivo de un día de demostración.
 
-Los cuatro eventos del registro son los que ya capturan los sistemas del hospital, así que
-ninguno le pide datos al paciente:
+Los eventos del registro son los que ya capturan los sistemas del hospital, así que ninguno
+le pide datos al paciente:
 
-  llegada       -> tótem de número de atención
-  ventanilla    -> admisión confirma la cita
-  llamado       -> sistema de llamado por pantalla y altavoz al puesto
-  término       -> la funcionaria cierra la atención en el puesto
+  llegada              -> el tótem entrega el número de atención
+  llamado a ventanilla -> la pantalla llama el número
+  confirmación         -> admisión confirma la cita
+  llamado al puesto    -> sistema de llamado por pantalla y altavoz (queda quién atiende)
+  término              -> la tecnóloga cierra la toma
 
 En la demostración los pacientes virtuales van generando esos eventos al avanzar el reloj,
 y además se pueden registrar a mano con los botones. Una visita tocada a mano pasa a ser
@@ -18,8 +19,8 @@ import numpy as np
 import pandas as pd
 
 from . import db
-from .config import HORIZONTE_MIN, PUESTOS_MAX
-from .validacion import COLUMNAS_TIEMPO, estado_hasta
+from .config import HORIZONTE_MIN, Servicio
+from .validacion import estado_hasta
 
 ID_MANUAL = 10_000
 
@@ -42,10 +43,12 @@ def registro(fecha: str) -> pd.DataFrame:
     r = db.leer("registro", fecha)
     if len(r):
         r["urgencia"] = r["urgencia"].astype(bool)
+        for c in ["tm1", "tm2"]:
+            r[c] = r[c].astype(object).where(r[c].notna(), None)
     return r
 
 
-def _guardar_registro(fecha: str, r: pd.DataFrame) -> None:
+def _guardar(fecha: str, r: pd.DataFrame) -> None:
     db.ejecutar("DELETE FROM registro WHERE fecha = ?", (fecha,))
     if len(r):
         db.escribir(r, "registro")
@@ -62,7 +65,7 @@ def avanzar(fecha: str, hasta: float) -> None:
                         & ~verdad["id_visita"].isin(manual["id_visita"])]
     verdad["urgencia"] = verdad["urgencia"].astype(bool)
     virtual = estado_hasta(verdad, hasta).registro.assign(fuente="virtual")
-    _guardar_registro(fecha, pd.concat([manual, virtual], ignore_index=True).sort_values("llegada"))
+    _guardar(fecha, pd.concat([manual, virtual], ignore_index=True).sort_values("llegada"))
     for t in ["conteos", "marcas"]:
         db.ejecutar(f"DELETE FROM {t} WHERE fecha = ? AND fuente = 'virtual'", (fecha,))
         v = db.leer(f"verdad_{t}", fecha)
@@ -70,10 +73,6 @@ def avanzar(fecha: str, hasta: float) -> None:
         if len(v):
             db.escribir(v.assign(fuente="virtual"), t)
     fijar_reloj(fecha, hasta)
-
-
-def _marcar_manual(r: pd.DataFrame, idx) -> None:
-    r.loc[idx, "fuente"] = "manual"
 
 
 def registrar_llegada(fecha: str, t: float, agenda: pd.DataFrame, id_agenda: int | None,
@@ -87,47 +86,63 @@ def registrar_llegada(fecha: str, t: float, agenda: pd.DataFrame, id_agenda: int
     else:
         nuevo.update(id_agenda=np.nan, hora_agendada=np.nan, grupo=grupo, tipo=tipo, urgencia=True)
     previo = r["id_visita"].max() if len(r) else 0
-    nuevo.update(fecha=fecha, id_visita=int(max(previo + 1, ID_MANUAL)), llegada=t, fuente="manual")
-    _guardar_registro(fecha, pd.concat([r, pd.DataFrame([nuevo])], ignore_index=True))
+    nuevo.update(fecha=fecha, id_visita=int(max(previo + 1, ID_MANUAL)), llegada=t, fuente="manual",
+                 tm1=None, tm2=None)
+    _guardar(fecha, pd.concat([r, pd.DataFrame([nuevo])], ignore_index=True))
 
 
-def confirmar_ventanilla(fecha: str, t: float) -> str | None:
+def llamar_ventanilla(fecha: str, t: float, n_ventanillas: int) -> str | None:
     r = registro(fecha)
-    esperan = r[r["confirmacion"].isna() & (r["llegada"] <= t)]
-    if esperan.empty:
+    atendiendo = (r["llamado_v"].notna() & r["confirmacion"].isna()).sum()
+    esperan = r[r["llamado_v"].isna() & (r["llegada"] <= t)]
+    if esperan.empty or atendiendo >= n_ventanillas:
         return None
     i = esperan.sort_values(["urgencia", "llegada"], ascending=[False, True]).index[0]
-    r.loc[i, "confirmacion"] = t
-    _marcar_manual(r, i)
-    _guardar_registro(fecha, r)
-    return f"visita {int(r.loc[i, 'id_visita'])}"
+    r.loc[i, "llamado_v"] = t; r.loc[i, "fuente"] = "manual"
+    _guardar(fecha, r)
+    return f"número de la visita {int(r.loc[i, 'id_visita'])} llamado a ventanilla"
+
+
+def confirmar(fecha: str, t: float) -> str | None:
+    r = registro(fecha)
+    en_v = r[r["llamado_v"].notna() & r["confirmacion"].isna()]
+    if en_v.empty:
+        return None
+    i = en_v.sort_values("llamado_v").index[0]
+    r.loc[i, "confirmacion"] = t; r.loc[i, "fuente"] = "manual"
+    _guardar(fecha, r)
+    return f"visita {int(r.loc[i, 'id_visita'])} confirmada"
 
 
 def puestos_ocupados(r: pd.DataFrame) -> dict:
     ocup = {}
-    for _, v in r.iterrows():
-        if pd.notna(v["llamado1"]) and pd.isna(v["fin1"]):
-            ocup[int(v["puesto1"])] = (v.name, 1)
-        if pd.notna(v.get("llamado2")) and pd.isna(v.get("fin2")):
-            ocup[int(v["puesto2"])] = (v.name, 2)
+    for i, v in r.iterrows():
+        for etapa in (1, 2):
+            if pd.notna(v[f"llamado{etapa}"]) and pd.isna(v[f"fin{etapa}"]):
+                ocup[int(v[f"puesto{etapa}"])] = (i, etapa)
     return ocup
 
 
-def llamar_siguiente(fecha: str, t: float) -> str | None:
+def llamar_puesto(fecha: str, t: float, servicio: Servicio) -> str | None:
     r = registro(fecha)
     curva = r["tipo"] == "Curva de glucosa"
-    primera = r[r["confirmacion"].notna() & r["llamado1"].isna()].assign(_etapa=1, _p=lambda d: np.where(d["urgencia"], 0, 2), _o=lambda d: d["confirmacion"])
-    segunda = r[curva & r["fin1"].notna() & r["llamado2"].isna() & (r["fin1"] + 120 <= t)].assign(_etapa=2, _p=1, _o=lambda d: d["fin1"])
+    primera = r[r["confirmacion"].notna() & r["llamado1"].isna()].assign(
+        _etapa=1, _p=lambda d: np.where(d["urgencia"], 0, 2), _o=lambda d: d["confirmacion"])
+    segunda = r[curva & r["fin1"].notna() & r["llamado2"].isna() & (r["fin1"] + 120 <= t)].assign(
+        _etapa=2, _p=1, _o=lambda d: d["fin1"])
     cola = pd.concat([primera, segunda]).sort_values(["_p", "_o"])
-    libres = [p for p in range(1, PUESTOS_MAX + 1) if p not in puestos_ocupados(r)]
+    activos = servicio.puestos_por_franja()[min(int(t // 30), 16)]
+    libres = [p for p in range(1, activos + 1) if p not in puestos_ocupados(r)]
     if cola.empty or not libres:
         return None
     i, etapa = cola.index[0], int(cola.iloc[0]["_etapa"])
+    p = libres[0]
     r.loc[i, f"llamado{etapa}"] = t
-    r.loc[i, f"puesto{etapa}"] = libres[0]
-    _marcar_manual(r, i)
-    _guardar_registro(fecha, r)
-    return f"visita {int(r.loc[i, 'id_visita'])} al puesto {libres[0]}"
+    r.loc[i, f"puesto{etapa}"] = p
+    r.loc[i, f"tm{etapa}"] = servicio.tecnologos[p - 1]
+    r.loc[i, "fuente"] = "manual"
+    _guardar(fecha, r)
+    return f"visita {int(r.loc[i, 'id_visita'])} al puesto {p}"
 
 
 def terminar(fecha: str, t: float, puesto: int) -> None:
@@ -136,8 +151,8 @@ def terminar(fecha: str, t: float, puesto: int) -> None:
     if puesto in ocup:
         i, etapa = ocup[puesto]
         r.loc[i, f"fin{etapa}"] = t
-        _marcar_manual(r, i)
-        _guardar_registro(fecha, r)
+        r.loc[i, "fuente"] = "manual"
+        _guardar(fecha, r)
 
 
 def marcar_estado(fecha: str, t: float, estado: str) -> None:
@@ -149,14 +164,12 @@ def registrar_conteo(fecha: str, t: float, personas: int) -> None:
 
 
 def cerrar_dia(fecha: str) -> None:
-    """Termina el día con los pacientes virtuales y lo deja disponible para reentrenar."""
+    """Termina el día con los pacientes virtuales y lo deja disponible para calibrar."""
     avanzar(fecha, HORIZONTE_MIN)
     r = registro(fecha)
-    # Visitas manuales que quedaron abiertas: se descartan los tiempos incompletos.
-    abiertas = r["fuente"].eq("manual") & r["fin1"].isna()
+    abiertas = r["fuente"].eq("manual") & r["fin1"].isna()   # visitas manuales que quedaron a medias
     if abiertas.any():
-        r = r[~abiertas]
-        _guardar_registro(fecha, r)
+        _guardar(fecha, r[~abiertas])
     db.ejecutar("UPDATE dias SET cerrado = 1 WHERE fecha = ?", (fecha,))
 
 
@@ -165,17 +178,14 @@ def reiniciar_dia(fecha: str) -> None:
     fijar_reloj(fecha, 0.0)
 
 
-def resumen_ahora(r: pd.DataFrame, t: float) -> dict:
+def resumen_ahora(r: pd.DataFrame) -> dict:
     if not len(r):
-        return {"en_ventanilla": 0, "esperando_puesto": 0, "en_puesto": 0, "atendidos": 0}
+        return {"por_ventanilla": 0, "esperando_puesto": 0, "en_puesto": 0, "atendidos": 0}
     curva = r["tipo"] == "Curva de glucosa"
     return {
-        "en_ventanilla": int((r["confirmacion"].isna()).sum()),
+        "por_ventanilla": int(r["confirmacion"].isna().sum()),
         "esperando_puesto": int((r["confirmacion"].notna() & r["llamado1"].isna()).sum()
                                 + (curva & r["fin1"].notna() & r["llamado2"].isna()).sum()),
         "en_puesto": len(puestos_ocupados(r)),
-        "atendidos": int((np.where(curva, r["fin2"].notna(), r["fin1"].notna())).sum()),
+        "atendidos": int(np.where(curva, r["fin2"].notna(), r["fin1"].notna()).sum()),
     }
-
-
-__all__ = ["COLUMNAS_TIEMPO"]

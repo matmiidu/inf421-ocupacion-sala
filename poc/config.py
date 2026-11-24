@@ -2,16 +2,18 @@
 
 Convención de tiempo: minutos desde las 8:00 (0 = 8:00, 510 = 16:30).
 
-Hay tres familias de valores y el código nunca las mezcla:
+No hay datos reales del laboratorio. Por eso el modelo parte de lo único que se sabe y se
+calibra solo con el registro que se va acumulando día a día. Hay tres familias de valores y el
+código nunca las mezcla:
 
 - DECLARADO: lo que informó el servicio en el levantamiento (7 puestos, 14 sillas,
-  jornada 8:00 a 16:30, punción de 5 a 10 minutos, peak de 8:00 a 10:00).
-- PRIOR: el valor con que parte el modelo antes de ver datos. Sale de lo declarado o,
-  si no hay dato, de un supuesto explícito (por ejemplo 0,5 acompañantes por paciente,
-  el mismo supuesto del informe 2).
-- MUNDO: los valores "verdaderos" con que se generan los pacientes virtuales. El modelo
-  NO los conoce; los tiene que aprender del registro. Son distintos del prior a propósito,
-  para poder demostrar que el reentrenamiento corrige los supuestos iniciales.
+  jornada 8:00 a 16:30, punción de 5 a 10 minutos, peak de 8:00 a 10:00, ayuno de 12 horas).
+- PRIOR: el valor con que parte el modelo el primer día. Sale de lo declarado o, si no hay
+  dato, de un supuesto explícito (los del informe 2 cuando existen). Cada prior tiene un peso:
+  vale como si se hubieran observado unos pocos datos, y el registro real lo va desplazando.
+- MUNDO: los valores "verdaderos" del hospital virtual que genera los pacientes de la
+  demostración. El modelo NO los ve. Son distintos del prior a propósito, para demostrar que
+  la calibración corrige los supuestos iniciales.
 """
 from __future__ import annotations
 
@@ -29,8 +31,9 @@ PUESTOS_MAX = 7              # DECLARADO
 
 GRUPOS = ["Niño (0-14)", "Adulto (15-64)", "Adulto mayor (65+)"]
 TIPOS = ["Sangre", "Sangre en ayuno", "Curva de glucosa"]
+NIVELES = ["normal", "llena", "colapsada"]   # marcas del personal
 
-# Restricción clínica para reprogramar: los exámenes en ayuno no pueden correrse a la tarde
+# Restricción clínica para correr citas: los exámenes en ayuno no pueden pasar a la tarde
 # (DECLARADO: ayuno máximo de 12 horas). La curva requiere dos tomas separadas por 2 horas.
 HORA_LIMITE_TIPO = {"Sangre": ULTIMA_HORA_AGENDA, "Sangre en ayuno": 150, "Curva de glucosa": 90}
 ESPERA_CURVA_MIN = 120
@@ -52,12 +55,13 @@ def etiqueta_franja(k: int) -> str:
 
 @dataclass(frozen=True)
 class Servicio:
-    """Lo que el hospital conoce y fija cada día: dotación y ventanillas."""
+    """Lo que el hospital fija cada día y conoce de antemano: el turno."""
     puestos_manana: int = 7          # DECLARADO
     puestos_tarde: int = 5           # supuesto del informe 2 (baja la dotación desde las 10:00)
     cambio_dotacion_min: int = 120
     n_ventanillas: int = 2           # supuesto del informe 2
-    ventanilla_media: float = 2.5    # supuesto: con 2,5 min la espera media queda en ~5 min (el servicio declaró 8)
+    # Tecnólogo médico (TM) asignado a cada puesto, del 1 al 7. Lo conoce la jefatura por el turno.
+    tecnologos: tuple = ("TM-01", "TM-02", "TM-03", "TM-04", "TM-05", "TM-06", "TM-07")
 
     def puestos_por_franja(self) -> list[int]:
         return [self.puestos_manana if k * DURACION_FRANJA < self.cambio_dotacion_min
@@ -66,16 +70,26 @@ class Servicio:
 
 @dataclass
 class Prior:
-    """Con qué parte el modelo antes de tener registros."""
+    """Con qué parte el modelo el primer día, sin ningún registro."""
     asistencia: float = 0.85                     # supuesto: 15% de inasistencia
     adelanto_media: float = -5.0                 # supuesto: llegan 5 min antes de su hora
     adelanto_desv: float = 8.0
     urgencias_por_hora: float = 2.0              # supuesto
-    # DECLARADO: punción de 5 a 10 minutos, se toma la media 7,5 para todos los tipos.
-    box_media: dict = field(default_factory=lambda: {t: 7.5 for t in TIPOS})
-    box_desv: dict = field(default_factory=lambda: {t: 1.5 for t in TIPOS})
-    acompanantes: float = 0.5                    # supuesto del informe 2 (sección 4.3)
+    box_media: float = 7.5                       # DECLARADO: punción de 5 a 10 min, se toma la media
+    box_desv: float = 1.5
+    ventanilla_media: float = 3.0                # supuesto del informe 2 (recepción calibrada en 3 min)
+    ventanilla_desv: float = 1.0
+    # Acompañantes por grupo: el informe 2 supuso 0,5 por paciente; los menores de edad
+    # siempre vienen con un adulto responsable. El tipo de examen parte sin efecto.
+    acompanantes_grupo: dict = field(default_factory=lambda: {
+        "Niño (0-14)": 1.0, "Adulto (15-64)": 0.5, "Adulto mayor (65+)": 0.5})
     umbral_colapso: float = SILLAS * 1.5         # supuesto: 14 sentados y 7 de pie
+
+
+# Cuánto pesa cada prior, medido en datos equivalentes. Con pocos días manda el prior; con
+# muchos, el registro.
+PESO_PRIOR = {"asistencia": 20, "adelanto": 15, "box": 20, "ventanilla": 20, "urgencias": 3,
+              "acompanantes": 0.5, "umbral": 6.0}
 
 
 # ---------------------------------------------------------------- mundo virtual
@@ -84,15 +98,25 @@ class Mundo:
     """Valores verdaderos de los pacientes virtuales. El modelo no los ve."""
     asistencia: dict = field(default_factory=lambda: {
         "Niño (0-14)": 0.87, "Adulto (15-64)": 0.78, "Adulto mayor (65+)": 0.93})
-    # Minutos respecto de la hora agendada (negativo = antes). Los mayores llegan muy temprano.
+    asistencia_tipo: dict = field(default_factory=lambda: {
+        "Sangre": 0.0, "Sangre en ayuno": -0.04, "Curva de glucosa": 0.04})
+    # Minutos respecto de la hora agendada (negativo = antes). Los mayores llegan muy temprano
+    # y quien viene en ayuno llega antes para terminar luego.
     adelanto: dict = field(default_factory=lambda: {
         "Niño (0-14)": (-4.0, 7.0), "Adulto (15-64)": (-7.0, 9.0), "Adulto mayor (65+)": (-20.0, 11.0)})
+    adelanto_tipo: dict = field(default_factory=lambda: {
+        "Sangre": 0.0, "Sangre en ayuno": -6.0, "Curva de glucosa": -3.0})
     mezcla_grupos: tuple = (0.10, 0.55, 0.35)
     mezcla_tipos: tuple = (0.55, 0.35, 0.10)
     box: dict = field(default_factory=lambda: {
         "Sangre": (7.0, 1.5), "Sangre en ayuno": (8.0, 1.8), "Curva de glucosa": (5.5, 1.0)})
-    # Acompañantes medios por grupo y tipo: quien se saca sangre suele venir acompañado
-    # (mareo), los niños siempre vienen con alguien.
+    # Velocidad de cada tecnólogo: 1 = promedio, 1,2 = se demora 20% más.
+    velocidad_tm: dict = field(default_factory=lambda: {
+        "TM-01": 0.85, "TM-02": 0.90, "TM-03": 0.95, "TM-04": 1.00, "TM-05": 1.00,
+        "TM-06": 1.05, "TM-07": 1.10, "TM-08": 1.15, "TM-09": 1.20, "TM-10": 1.30})
+    ventanilla: tuple = (2.0, 0.7)
+    # Acompañantes medios por grupo y tipo: quien se saca sangre en ayuno o se hace la curva
+    # suele venir acompañado (mareo); los niños siempre vienen con alguien.
     acompanantes: dict = field(default_factory=lambda: {
         ("Niño (0-14)", "Sangre"): 1.3, ("Niño (0-14)", "Sangre en ayuno"): 1.4,
         ("Niño (0-14)", "Curva de glucosa"): 1.5,
@@ -102,10 +126,30 @@ class Mundo:
         ("Adulto mayor (65+)", "Curva de glucosa"): 1.2})
     urgencias_por_hora: float = 2.5
     umbral_colapso: float = 27.0     # el personal siente la sala colapsada sobre ~27 personas
-    ruido_colapso: float = 1.5
+    ruido_marca: float = 1.5         # cuánto se equivoca el personal al juzgar la sala
     # Pacientes agendados por hora (8:00, 9:00, ..., 15:00): peak de 8:00 a 10:00 (DECLARADO).
-    agenda_por_hora: tuple = (44, 40, 28, 20, 14, 12, 12, 10)
+    agenda_por_hora: tuple = (48, 44, 28, 20, 14, 12, 12, 10)
     prob_falta_personal: float = 0.15   # días con un puesto menos en la mañana
+    conteos_por_dia: int = 2            # conteos rápidos opcionales (o lecturas de un sensor)
 
 
 CATEGORIAS = [(g, t) for g in GRUPOS for t in TIPOS]
+
+
+# Ficha de cada parámetro: valor inicial, de dónde sale y cómo se calibra. La usa el panel.
+FICHA = [
+    ("Puestos de punción", "7", "Declarado", "Fijo (capacidad física)"),
+    ("Sillas de la sala de espera", "14", "Declarado", "Fijo (capacidad física)"),
+    ("Jornada", "8:00 a 16:30", "Declarado", "Fijo"),
+    ("Puestos desde las 10:00", "5", "Supuesto del informe 2", "Lo fija la jefatura en el turno de cada día"),
+    ("Ventanillas", "2", "Supuesto del informe 2", "Lo fija la jefatura en el turno de cada día"),
+    ("Tecnólogo en cada puesto", "Según el turno", "Turno del día", "Lo fija la jefatura en el turno de cada día"),
+    ("Agendados que llegan", "85 %", "Supuesto", "Citas de la agenda contra llegadas del tótem, por edad y examen"),
+    ("Minutos de anticipación", "5 (±8)", "Supuesto", "Llegada del tótem menos hora de la cita, por edad y examen"),
+    ("Urgencias por hora", "2", "Supuesto", "Urgencias registradas en cada franja"),
+    ("Minutos en el puesto", "7,5 (±1,5)", "Declarado (5 a 10 min)", "Llamado y término de cada toma, por examen"),
+    ("Velocidad de cada tecnólogo", "Igual para todos", "Supuesto", "Tiempos de cada toma según quién la hizo"),
+    ("Minutos en ventanilla", "3 (±1)", "Supuesto del informe 2", "Llamado del número a ventanilla y confirmación"),
+    ("Acompañantes por paciente", "0,5 (1 los niños)", "Supuesto del informe 2", "Marcas de sala llena y conteos opcionales"),
+    ("Umbral de colapso", "21 personas", "Supuesto (14 sentados y 7 de pie)", "Marcas de sala colapsada del personal"),
+]

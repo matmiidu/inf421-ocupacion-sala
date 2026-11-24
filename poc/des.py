@@ -38,6 +38,7 @@ class Pacientes:
     entrada: np.ndarray | None = None
     etapa: np.ndarray | None = None
     orden: np.ndarray | None = None   # desempate en la fila (hora en que se puso en ella)
+    sin_factor: np.ndarray | None = None   # True: su duración ya es la definitiva (en el puesto en t0)
 
     def __len__(self) -> int:
         return len(self.llegada)
@@ -46,6 +47,7 @@ class Pacientes:
 @dataclass
 class Recorrido:
     """Lo que le pasó a cada paciente. NaN cuando no aplica."""
+    llamado_v: np.ndarray        # su número aparece en la pantalla de ventanilla
     confirmacion: np.ndarray
     llamado1: np.ndarray
     fin1: np.ndarray
@@ -59,8 +61,13 @@ class Recorrido:
         return np.where(np.isnan(self.fin2), self.fin1, self.fin2)
 
 
-def simular(p: Pacientes, puestos_por_franja: list[int], n_ventanillas: int) -> Recorrido:
+def simular(p: Pacientes, puestos_por_franja: list[int], n_ventanillas: int,
+            factores: list[float] | None = None) -> Recorrido:
+    """factores[k]: cuánto más lento es el tecnólogo del puesto k+1 (1 = promedio)."""
     n = len(p)
+    factores = list(factores) if factores is not None else [1.0] * max(puestos_por_franja)
+    sin_factor = np.zeros(n, bool) if p.sin_factor is None else p.sin_factor
+    llv = np.full(n, np.nan)
     conf = np.full(n, np.nan); ll1 = np.full(n, np.nan); f1 = np.full(n, np.nan)
     ll2 = np.full(n, np.nan); f2 = np.full(n, np.nan)
     pu1 = np.full(n, np.nan); pu2 = np.full(n, np.nan)
@@ -91,6 +98,7 @@ def simular(p: Pacientes, puestos_por_franja: list[int], n_ventanillas: int) -> 
         while ventanillas_libres > 0 and cola_v:
             _, _, _, i = heapq.heappop(cola_v)
             ventanillas_libres -= 1
+            llv[i] = t
             heapq.heappush(eventos, (t + p.ventanilla[i], seq, FIN_VENTANILLA, i)); seq += 1
 
     def atender_box(t: float):
@@ -103,6 +111,8 @@ def simular(p: Pacientes, puestos_por_franja: list[int], n_ventanillas: int) -> 
                 ll1[i] = t; pu1[i] = puesto; dur = p.box1[i]
             else:
                 ll2[i] = t; pu2[i] = puesto; dur = p.box2[i]
+            if not sin_factor[i]:
+                dur = dur * factores[puesto - 1]
             heapq.heappush(eventos, (t + dur, seq, FIN_BOX, i * 2 + (etapa - 1))); seq += 1
             # se guarda el puesto para liberarlo al terminar
             puestos_en_uso[i * 2 + (etapa - 1)] = puesto
@@ -121,7 +131,7 @@ def simular(p: Pacientes, puestos_por_franja: list[int], n_ventanillas: int) -> 
                 heapq.heappush(cola_v, (prio, t, seq, x)); seq += 1
                 atender_ventanilla(t)
             else:
-                conf[x] = t
+                llv[x] = t; conf[x] = t
                 heapq.heappush(cola_b, (prio, t, seq, x, 1)); seq += 1
                 atender_box(t)
         elif tipo == FIN_VENTANILLA:
@@ -148,7 +158,7 @@ def simular(p: Pacientes, puestos_por_franja: list[int], n_ventanillas: int) -> 
             atender_box(t)
         else:  # CAMBIO de dotación
             atender_box(t)
-    return Recorrido(conf, ll1, f1, ll2, f2, pu1, pu2)
+    return Recorrido(llv, conf, ll1, f1, ll2, f2, pu1, pu2)
 
 
 MINUTOS = np.arange(HORIZONTE_MIN, dtype=float)

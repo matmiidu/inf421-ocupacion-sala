@@ -1,26 +1,32 @@
-"""Crea la base de datos y corre la validación una vez (tarda uno o dos minutos)."""
+"""Crea la base de datos y corre la validación una vez (tarda unos tres minutos)."""
 from __future__ import annotations
 
 import pandas as pd
 
 from . import db
 from .mundo import generar_mundo
-from .validacion import contrastar, curva_aprendizaje, resumir
+from .validacion import calibracion, contrastar, por_submodelo, resumir
 
 DIAS_PRUEBA = 10
 
 
 def validar(semilla: int = 2026, replicas: int = 100) -> None:
-    """Entrena con los primeros 30 días de historia y prueba con los últimos 10, sin mirarlos."""
+    """Calibra con los primeros 30 días y prueba con los últimos 10, que el modelo no ve.
+
+    Usa otro hospital virtual (otra semilla) que el de la base, para no validar con los
+    mismos días con que se entrena el panel.
+    """
     historia = list(pd.bdate_range(end=db.FIN_HISTORIA, periods=db.DIAS_HISTORIA))
-    dias = generar_mundo(historia, semilla + 1)       # otra semilla: días distintos a los de la base
+    dias = generar_mundo(historia, semilla + 1)
     entreno, prueba = dias[:-DIAS_PRUEBA], dias[-DIAS_PRUEBA:]
     detalle = contrastar(entreno, prueba, replicas)
+    sub = por_submodelo(entreno, prueba)
+    cal = calibracion(entreno, prueba[:4])
     with db.closing(db.conectar()) as con:
         detalle.to_sql("validacion_detalle", con, index=False, if_exists="replace")
         resumir(detalle).to_sql("validacion_resumen", con, index=False, if_exists="replace")
-        curva_aprendizaje(entreno, prueba[:5], tamanos=(0, 3, 5, 10, 20, 30)).to_sql(
-            "curva_aprendizaje", con, index=False, if_exists="replace")
+        sub.to_sql("validacion_submodelos", con, index=False, if_exists="replace")
+        cal.to_sql("calibracion", con, index=False, if_exists="replace")
         con.commit()
 
 

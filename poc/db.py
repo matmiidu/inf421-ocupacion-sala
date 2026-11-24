@@ -41,7 +41,7 @@ def crear(ruta: Path = RUTA, semilla: int = 2026) -> None:
                       "cerrado": [1] * n_h + [0] * (len(dias) - n_h)}).to_sql("dias", con, index=False)
         pd.DataFrame([{"fecha": d.fecha, "puestos_manana": d.servicio.puestos_manana,
                        "puestos_tarde": d.servicio.puestos_tarde, "n_ventanillas": d.servicio.n_ventanillas,
-                       "ventanilla_media": d.servicio.ventanilla_media} for d in dias]
+                       "tecnologos": ",".join(d.servicio.tecnologos)} for d in dias]
                      ).to_sql("servicio", con, index=False)
         pd.concat([d.agenda for d in dias]).to_sql("agenda", con, index=False)
         hist, fut = dias[:n_h], dias[n_h:]
@@ -83,16 +83,24 @@ def escribir(df: pd.DataFrame, tabla: str, ruta: Path = RUTA) -> None:
 def servicio(fecha: str, ruta: Path = RUTA) -> Servicio:
     s = leer("servicio", fecha, ruta).iloc[0]
     return Servicio(puestos_manana=int(s["puestos_manana"]), puestos_tarde=int(s["puestos_tarde"]),
-                    n_ventanillas=int(s["n_ventanillas"]), ventanilla_media=float(s["ventanilla_media"]))
+                    n_ventanillas=int(s["n_ventanillas"]), tecnologos=tuple(s["tecnologos"].split(",")))
 
 
-def datos_entrenamiento(ruta: Path = RUTA) -> dict:
-    """Solo los días cerrados: un día a medias haría creer que faltaron los que aún no llegan."""
-    cerrados = leer("dias", ruta=ruta).query("cerrado == 1")["fecha"]
+def datos_entrenamiento(n_historia: int | None = None, ruta: Path = RUTA) -> dict:
+    """Solo los días cerrados: un día a medias haría creer que faltaron los que aún no llegan.
+
+    n_historia limita cuántos días de historia se usan (para mostrar la calibración en el tiempo);
+    los días de la demostración que se hayan cerrado se suman siempre.
+    """
+    dias = leer("dias", ruta=ruta).query("cerrado == 1")
+    hist = dias[dias["conjunto"] == "historia"]["fecha"].sort_values()
+    if n_historia is not None:
+        hist = hist.iloc[:n_historia]
+    usar = set(hist) | set(dias[dias["conjunto"] == "futuro"]["fecha"])
     out = {}
     for t in ["agenda", "registro", "conteos", "marcas"]:
         df = leer(t, ruta=ruta)
-        out[t] = df[df["fecha"].isin(cerrados)].reset_index(drop=True)
+        out[t] = df[df["fecha"].isin(usar)].reset_index(drop=True)
     out["registro"]["urgencia"] = out["registro"]["urgencia"].astype(bool)
     return out
 
