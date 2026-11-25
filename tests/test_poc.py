@@ -85,6 +85,23 @@ def test_el_uso_de_puestos_no_pasa_de_100_al_cerrar_puestos():
     assert uso[4] == pytest.approx(70 / (7 * 10 + 5 * 20))
 
 
+def test_en_los_puestos_pasa_primero_a_quien_le_toca_por_su_hora():
+    # un puesto, ocupado hasta el minuto 15 por quien llegó al 0 (cita al 0)
+    # A llegó al 1 con cita a las 8:40 (min 40); B llegó al 5 con cita a las 8:10 (min 10)
+    p = _pacientes([0, 1, 5], box=10)
+    p.hora_cita = np.array([0.0, 40.0, 10.0])
+    rec = simular(p, [1] * 17, n_ventanillas=0)
+    assert rec.llamado1[2] == pytest.approx(10)      # B: a su hora
+    assert rec.llamado1[1] == pytest.approx(20)      # A: después, aunque llegó antes
+
+
+def test_quien_llega_temprano_se_atiende_si_hay_puesto_libre():
+    p = _pacientes([0], box=5)
+    p.hora_cita = np.array([30.0])
+    rec = simular(p, [1] * 17, n_ventanillas=0)
+    assert rec.llamado1[0] == pytest.approx(0)       # un puesto libre no queda esperando
+
+
 def test_personas_incluye_acompanantes():
     p = _pacientes([0, 0], box=10)
     rec = simular(p, [1] * 17, n_ventanillas=0)

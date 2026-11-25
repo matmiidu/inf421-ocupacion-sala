@@ -15,7 +15,8 @@ la hora de llegada y si es urgencia. El examen, la edad y el programa aparecen a
 Prioridades (las mismas en el panel y en el motor de colas):
   ventanilla: urgencias primero; después, por orden de llegada.
   puestos:    urgencias; después la segunda toma de la curva de glucosa (tiene hora fija);
-              después, por orden de confirmación en ventanilla.
+              después cada agendado según la hora de su cita (o la de confirmación si llegó
+              atrasado). Quien llegó temprano pasa antes solo si no hay otro a quien ya le toca.
 
 En la demostración, además, el resto de los pacientes son virtuales: al avanzar el reloj, el
 hospital virtual sigue desde lo que está anotado en el registro, con sus tiempos verdaderos y
@@ -24,12 +25,15 @@ con la dotación que tenga el día en ese momento. Así, si el personal sigue un
 """
 from __future__ import annotations
 
+import time
+from datetime import date
+
 import numpy as np
 import pandas as pd
 
 from . import db
-from .config import (DURACION_FRANJA, ESPERA_CURVA_MIN, GRUPOS, HORIZONTE_MIN, N_FRANJAS, PROGRAMAS, Mundo,
-                     Servicio)
+from .config import (DURACION_FRANJA, ESPERA_CURVA_MIN, GRUPOS, HORIZONTE_MIN, JORNADA_MIN, N_FRANJAS,
+                     PROGRAMAS, TIPOS, Mundo, Servicio)
 from .des import Pacientes, simular
 from .indicadores import personas_por_minuto
 from .mundo import lognormal, nivel_de
@@ -65,6 +69,9 @@ def registro(fecha: str) -> pd.DataFrame:
         vacio["urgencia"] = vacio["urgencia"].astype(bool)
         return numerar(vacio)
     r["urgencia"] = r["urgencia"].astype(bool)
+    # una columna sin ningún valor vuelve de SQLite como texto vacío: se deja como número
+    for c in ["id_visita", "id_agenda", "hora_agendada", "llegada", "puesto1", "puesto2", "acompanantes"] + TIEMPOS:
+        r[c] = pd.to_numeric(r[c], errors="coerce")
     for c in ["func1", "func2", "grupo", "tipo", "programa"]:
         r[c] = r[c].astype(object).where(r[c].notna(), None)
     return numerar(r)
@@ -129,10 +136,13 @@ def _simular_desde(t: float, r: pd.DataFrame, v: pd.DataFrame, servicio: Servici
             etapa[j] = 3; puesto[j] = x["puesto1"]; sin_factor[j] = True
             box1[j] = max(box1[j] * m.velocidad_func.get(x["func1"], 1.0) - (t - ll1), 0.05)
         elif not np.isnan(conf):
-            etapa[j] = 1; orden[j] = conf
+            etapa[j] = 1
+            hc = v["hora_agendada"].iloc[j]
+            orden[j] = conf if (v["urgencia"].iloc[j] or pd.isna(hc)) else max(conf, float(hc))
         elif not np.isnan(llv):
             etapa[j] = 5; orden[j] = llv; vent[j] = max(vent[j] - (t - llv), 0.05)
-    pac = Pacientes(llegada=lleg, curva=curva, urgencia=v["urgencia"].to_numpy(bool),
+    pac = Pacientes(hora_cita=np.where(v["urgencia"].to_numpy(bool), np.nan, v["hora_agendada"].to_numpy(float)),
+                    llegada=lleg, curva=curva, urgencia=v["urgencia"].to_numpy(bool),
                     ventanilla=vent, box1=box1, box2=box2, entrada=entrada, etapa=etapa, orden=orden,
                     sin_factor=sin_factor, puesto_ini=puesto)
     rec = simular(pac, servicio.puestos_por_franja(), servicio.ventanillas_por_franja(), fact)
@@ -289,11 +299,16 @@ def fila_puestos(r: pd.DataFrame, t: float) -> pd.DataFrame:
     glucosa entre las dos tomas (_p = 3 mientras no se cumplen las dos horas)."""
     curva = r["tipo"] == "Curva de glucosa"
     primera = r[r["confirmacion"].notna() & r["llamado1"].isna()].assign(
-        _etapa=1, _p=lambda d: np.where(d["urgencia"], 0, 2), _o=lambda d: d["confirmacion"])
+        _etapa=1, _p=lambda d: np.where(d["urgencia"], 0, 2),
+        _o=lambda d: np.where(d["urgencia"] | d["hora_agendada"].isna(), d["confirmacion"],
+                              np.fmax(d["confirmacion"], d["hora_agendada"])))
     entre = r[curva & r["fin1"].notna() & r["llamado2"].isna()]
     segunda = entre.assign(_etapa=2, _p=lambda d: np.where(d["fin1"] + ESPERA_CURVA_MIN <= t, 1, 3),
                            _o=lambda d: d["fin1"])
-    return pd.concat([primera, segunda]).sort_values(["_p", "_o"])
+    partes = [x for x in (primera, segunda) if len(x)]
+    if not partes:
+        return primera
+    return pd.concat(partes).sort_values(["_p", "_o"])
 
 
 def llamar_ventanilla(fecha: str, t: float, servicio: Servicio) -> str:
@@ -310,10 +325,17 @@ def llamar_ventanilla(fecha: str, t: float, servicio: Servicio) -> str:
 
 
 def confirmar(fecha: str, t: float, id_visita: int, urgencia: bool, id_agenda: int | None, grupo: str | None,
-              tipo: str | None, programa: str | None, acompanantes: int | None, agenda: pd.DataFrame) -> str:
-    """La ventanilla anota a qué viene el paciente y lo deja en la fila de los puestos."""
+              tipo: str | None, programa: str | None, acompanantes: int | None, agenda: pd.DataFrame,
+              hora_cita: float | None = None) -> str:
+    """La ventanilla anota a qué viene el paciente y lo deja en la fila de los puestos.
+
+    Con agenda se elige la cita (de ahí salen examen, edad y programa). Sin agenda cargada (uso
+    real), se anota la hora de la cita y los datos de la orden. En el uso real no hay pacientes
+    virtuales que actualizar.
+    """
     r = registro(fecha)
-    v = _verdad(fecha)
+    virtual = not es_real(fecha)
+    v = _verdad(fecha) if virtual else None
     sel = r.index[r["id_visita"] == id_visita]
     if not len(sel):
         return "Ese número no está en el registro"
@@ -321,9 +343,12 @@ def confirmar(fecha: str, t: float, id_visita: int, urgencia: bool, id_agenda: i
     if pd.isna(r.loc[i, "llamado_v"]) or pd.notna(r.loc[i, "confirmacion"]):
         return f"El número {int(r.loc[i, 'numero'])} no está en ventanilla"
     cita = None
-    if not urgencia:
-        if id_agenda is None:
+    if not urgencia and id_agenda is None:
+        if hora_cita is None:
             return "Falta elegir la cita"
+        if not all([grupo, tipo, programa]):
+            return "Falta el examen, la edad o el programa"
+    elif not urgencia:
         otro_r = r[(r["id_agenda"] == id_agenda) & (r["id_visita"] != id_visita)]
         if len(otro_r):
             return f"Esa cita ya se confirmó con el número {int(otro_r['numero'].iloc[0])}"
@@ -331,6 +356,15 @@ def confirmar(fecha: str, t: float, id_visita: int, urgencia: bool, id_agenda: i
         grupo, tipo, programa = cita["grupo"], cita["tipo"], cita["programa"]
     elif not all([grupo, tipo, programa]):
         return "Falta el examen, la edad o el programa"
+    if not virtual:
+        _manual(r, i, {"confirmacion": t, "urgencia": bool(urgencia),
+                       "id_agenda": float(id_agenda) if cita is not None else np.nan,
+                       "hora_agendada": (float(cita["hora_agendada"]) if cita is not None else
+                                         float(hora_cita) if (hora_cita is not None and not urgencia) else np.nan),
+                       "grupo": grupo, "tipo": tipo, "programa": programa,
+                       "acompanantes": float(acompanantes) if acompanantes is not None else np.nan})
+        _guardar(fecha, r)
+        return f"Número {int(r.loc[i, 'numero'])} confirmado: pasa a la fila de los puestos"
     rng = np.random.default_rng(int(t * 1000) + int(id_visita))
     j = v.index[v["id_visita"] == id_visita][0]
     tipo_antes = v.loc[j, "tipo"]
@@ -450,3 +484,126 @@ def resumen_ahora(r: pd.DataFrame) -> dict:
                                     + (curva & r["fin1"].notna() & r["llamado2"].isna()).sum()),
             "en_puesto": len(puestos_ocupados(r)),
             "atendidos": int(np.where(curva, r["fin2"].notna(), r["fin1"].notna()).sum())}
+
+
+# ------------------------------------------------------------------ avance automático de la simulación
+def avance_automatico(fecha: str, paso_min: float, cada_s: float) -> bool:
+    """Avanza el reloj de la simulación si pasaron 'cada_s' segundos reales desde el último paso.
+
+    El control queda en la base, así que con varias pestañas abiertas el día no avanza al doble.
+    Al terminar la jornada, el día vuelve a empezar: la simulación queda corriendo siempre.
+    """
+    ahora = time.time()
+    with db.closing(db.conectar()) as con:
+        con.execute("CREATE TABLE IF NOT EXISTS auto_reloj (fecha TEXT PRIMARY KEY, ultimo REAL)")
+        con.execute("INSERT OR IGNORE INTO auto_reloj VALUES (?, ?)", (fecha, ahora))
+        cur = con.execute("UPDATE auto_reloj SET ultimo = ? WHERE fecha = ? AND ultimo <= ?",
+                          (ahora, fecha, ahora - cada_s))
+        con.commit()
+        if cur.rowcount == 0:
+            return False
+    if bool(db.leer("dias", fecha)["cerrado"].iloc[0]):
+        return False
+    t = reloj(fecha)
+    if t >= JORNADA_MIN:
+        reiniciar_dia(fecha)
+    else:
+        avanzar(fecha, min(t + paso_min, JORNADA_MIN))
+    return True
+
+
+# ------------------------------------------------------------------ uso real (sin pacientes virtuales)
+PREFIJO_REAL = "real-"
+
+
+def clave_real(dia: date) -> str:
+    """El registro real se guarda aparte de los días de la simulación (pueden ser la misma fecha)."""
+    return f"{PREFIJO_REAL}{dia.isoformat()}"
+
+
+def es_real(fecha: str) -> bool:
+    return str(fecha).startswith(PREFIJO_REAL)
+
+
+def asegurar_dia_real(fecha: str) -> None:
+    """Crea el día real con el turno típico si todavía no existe."""
+    if len(db.leer("dias", fecha)):
+        return
+    s = Servicio()
+    db.escribir(pd.DataFrame([{"fecha": fecha, "conjunto": "real", "cerrado": 0}]), "dias")
+    db.escribir(pd.DataFrame([{"fecha": fecha, "puestos_manana": s.puestos_manana, "puestos_tarde": s.puestos_tarde,
+                               "n_ventanillas": s.n_ventanillas, "funcionarias": ",".join(s.funcionarias)}]), "servicio")
+
+
+def guardar_turno(fecha: str, puestos_manana: int, puestos_tarde: int, ventanillas: int,
+                  funcionarias: list[str]) -> None:
+    """La jefatura fija el turno del día: puestos, ventanillas y quién está en cada puesto."""
+    db.ejecutar("DELETE FROM servicio WHERE fecha = ?", (fecha,))
+    db.ejecutar("DELETE FROM plan_dia WHERE fecha = ?", (fecha,))
+    db.escribir(pd.DataFrame([{"fecha": fecha, "puestos_manana": int(puestos_manana),
+                               "puestos_tarde": int(puestos_tarde), "n_ventanillas": int(ventanillas),
+                               "funcionarias": ",".join(f.strip().replace(",", " ") or f"Puesto {k + 1}"
+                                                        for k, f in enumerate(funcionarias))}]), "servicio")
+
+
+def _buscar(valor: str, opciones: list[str]) -> str | None:
+    v = str(valor).strip().lower()
+    for o in opciones:
+        if o.lower() == v or o.lower().startswith(v) or o.split(" (")[0].lower() == v:
+            return o
+    return None
+
+
+def cargar_agenda(fecha: str, tabla: pd.DataFrame) -> tuple[int, list[str]]:
+    """Carga la agenda del día desde una planilla con columnas hora, examen, edad y programa."""
+    tabla = tabla.rename(columns=lambda c: str(c).strip().lower())
+    falta = [c for c in ["hora", "examen", "edad", "programa"] if c not in tabla]
+    if falta:
+        return 0, [f"Falta la columna: {', '.join(falta)}"]
+    filas, problemas = [], []
+    for n, x in enumerate(tabla.itertuples(index=False), start=2):
+        try:
+            hh, mm = str(x.hora).strip()[:5].split(":")
+            hora = int(hh) * 60 + int(mm) - 8 * 60
+        except ValueError:
+            problemas.append(f"Fila {n}: la hora debe ir como 08:30")
+            continue
+        tipo, grupo, prog = _buscar(x.examen, TIPOS), _buscar(x.edad, GRUPOS), _buscar(x.programa, PROGRAMAS)
+        if None in (tipo, grupo, prog) or not 0 <= hora <= JORNADA_MIN:
+            problemas.append(f"Fila {n}: revisar examen, edad, programa u hora")
+            continue
+        filas.append({"fecha": fecha, "hora_agendada": float(hora), "grupo": grupo, "tipo": tipo, "programa": prog})
+    if filas:
+        ag = pd.DataFrame(filas).sort_values("hora_agendada").reset_index(drop=True)
+        ag.insert(1, "id_agenda", np.arange(1, len(ag) + 1))
+        db.ejecutar("DELETE FROM agenda WHERE fecha = ?", (fecha,))
+        db.escribir(ag[db.leer("agenda").columns.tolist()] if len(db.leer("agenda")) else ag, "agenda")
+    return len(filas), problemas
+
+
+def sacar_numero_real(fecha: str, t: float, urgencia: bool) -> tuple[int, str]:
+    """Tótem en uso real: solo queda la hora y si es urgencia."""
+    r = registro(fecha)
+    idv = int(r["id_visita"].max()) + 1 if len(r) else 1
+    fila_r = {c: np.nan for c in COLUMNAS}
+    fila_r.update(fecha=fecha, id_visita=idv, urgencia=bool(urgencia), llegada=t, fuente="real",
+                  grupo=None, tipo=None, programa=None, func1=None, func2=None)
+    _guardar(fecha, pd.concat([r[COLUMNAS], pd.DataFrame([fila_r])], ignore_index=True))
+    num = int(registro(fecha).set_index("id_visita").loc[idv, "numero"])
+    return idv, f"Número {num} ({'urgencia' if urgencia else 'con hora'})"
+
+
+def cerrar_dia_real(fecha: str) -> None:
+    """Termina el día real y lo deja para que el modelo aprenda de él. Las visitas sin terminar
+    no se usan: un registro a medias haría creer que la toma fue más corta."""
+    r = registro(fecha)
+    curva = r["tipo"] == "Curva de glucosa"
+    abiertas = np.where(curva, r["fin2"].isna(), r["fin1"].isna())
+    if abiertas.any():
+        _guardar(fecha, r[~abiertas])
+    db.ejecutar("UPDATE dias SET cerrado = 1 WHERE fecha = ?", (fecha,))
+
+
+def borrar_dia_real(fecha: str) -> None:
+    """Borra todo lo registrado hoy (para practicar antes de usarlo de verdad)."""
+    db.borrar_dia_vivo(fecha)

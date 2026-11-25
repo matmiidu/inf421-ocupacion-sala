@@ -2,7 +2,7 @@
 
 Módulo Integrador de Licenciatura INF-421.
 
-Es un panel para el personal. Recepción anota a cada persona que llega y a qué viene. Con eso, el sistema le dice
+Es un panel para el personal. La ventanilla anota a cada persona que llega y a qué viene. Con eso, el sistema le dice
 a qué hora lo van a llamar y a qué hora saldrá. También avisa en palabras qué hacer, por ejemplo: "hará falta 1
 persona más en recepción desde las 8:30 y hasta las 9:30" o "entre las 11:00 y las 12:30 bastan 4 puestos". Cada
 aviso explica qué significa cada número.
@@ -23,14 +23,15 @@ Requiere Python 3.11 o superior.
 pip install -r requirements.txt
 python -m poc.preparar        # crea datos/poc.db y precalcula escenarios, verificación y validación (unos 4 minutos)
 streamlit run app.py          # abre el panel en http://localhost:8501
-python -m pytest              # 29 pruebas automatizadas
+python -m pytest              # 31 pruebas automatizadas
 ```
 
 ## Páginas
 
 | Página | Para quién | Qué responde | Objetivo |
 |---|---|---|---|
-| Recepción | Personal | Tótem, ventanilla y puestos; filas con quién sigue; a qué hora llaman y sale cada uno; cuándo se libera cada puesto; qué hacer ahora | OE1 y sugerencias del profesor |
+| Simulación | Demostración | Lo mismo que Ventanilla, pero con pacientes virtuales y un reloj que avanza solo (5 minutos del día cada 15 segundos; al terminar, el día vuelve a empezar) | OE1 y sugerencias del profesor |
+| Ventanilla (uso real) | Personal | Tótem, ventanilla y puestos con personas reales y la hora del computador; filas con quién sigue; a qué hora llaman y sale cada uno; qué hacer ahora. Turno y agenda del día (planilla CSV opcional). Registro aparte de la simulación; al cerrar el día, el modelo aprende de él | OE1 y sugerencias del profesor |
 | Plan del día | Jefatura | Cuántas personas hacen falta en recepción y en los puestos en cada franja; mapa de calor; espera por etapa; citas que conviene correr; patrón histórico | OE3 |
 | Escenarios | Informe | 81 escenarios con 30 réplicas; contraste de la hipótesis de diagnóstico; sensibilidad; probar un escenario | OE2 y OE4 |
 | Verificación | Informe | Las cinco pruebas: estado verdadero, ley de Little, Erlang C, condiciones extremas y validez aparente | OE5 |
@@ -39,7 +40,7 @@ python -m pytest              # 29 pruebas automatizadas
 
 ## Guion para la demostración (unos 6 minutos)
 
-1. **Recepción a las 8:00.** Botón "+1 hora". La sala se llena y aparecen los avisos: falta una persona en
+1. **Simulación a las 8:00.** Se deja correr sola o se aprieta "+1 hora". La sala se llena y aparecen los avisos: falta una persona en
    recepción, hay riesgo de colapso y hay pacientes de Oncología o Trasplante esperando con la sala llena.
 2. **Llega una urgencia.** En el tótem, "Número de urgencia": queda en la fila de la ventanilla, primero por ser
    urgencia, sin que nadie sepa todavía a qué viene. En la ventanilla, "Llamar número" (si las ventanillas están
@@ -47,9 +48,11 @@ python -m pytest              # 29 pruebas automatizadas
    "Confirmar": pasa a la fila de los puestos y la tarjeta dice a qué hora lo llaman, a qué hora sale y qué decirle.
 3. **Aplicar la dotación recomendada** y avanzar 30 minutos: los pacientes virtuales responden al cambio y la
    espera baja.
-4. **Plan del día.** La dotación recomendada para todo el día y dónde sobra personal.
-5. **Escenarios y Verificación.** La hipótesis del informe 2 y las cinco pruebas aprobadas.
-6. **Cómo funciona.** Cada sugerencia del profesor, con la hora del audio, y dónde quedó en el panel.
+4. **Ventanilla (uso real).** Anotar a un compañero como paciente real: tótem, ventanilla, confirmar y puesto. Si la
+   presentación es fuera del horario (8:00 a 16:30), usar "Probar a otra hora". Al terminar, "Borrar lo de hoy".
+5. **Plan del día.** La dotación recomendada para todo el día y dónde sobra personal.
+6. **Escenarios y Verificación.** La hipótesis del informe 2 y las cinco pruebas aprobadas.
+7. **Cómo funciona.** Cada sugerencia del profesor, con la hora del audio, y dónde quedó en el panel.
 
 Para repetir la demostración, usar "Reiniciar".
 
@@ -58,7 +61,10 @@ Para repetir la demostración, usar "Reiniciar".
 - **Recepción en tres pasos.** El tótem entrega un número correlativo y solo registra la hora y si es urgencia. La
   ventanilla llama al siguiente (urgencias primero, después por llegada), anota a qué viene según la orden y
   confirma. Los puestos llaman al siguiente de su fila: urgencias, después la segunda toma de la curva (tiene hora
-  fija), después por orden de confirmación. Mientras alguien no pasa por ventanilla, el modelo supone lo más probable:
+  fija), después cada agendado según la hora de su cita (o la de confirmación, si llegó atrasado). Quien llega antes
+  de su hora pasa antes solo si hay un puesto libre sin nadie a quien ya le toque. En la ventanilla no se puede
+  ordenar por cita: antes de la ventanilla nadie sabe quién tiene hora (el profesor advirtió que no se puede contar
+  con que el paciente ingrese sus datos en el tótem; la cita se busca por RUT en la ventanilla). Mientras alguien no pasa por ventanilla, el modelo supone lo más probable:
   la cita pendiente más cercana a su llegada, o un examen de sangre si es urgencia.
 - **Motor de colas (SimPy).** La ventanilla y los puestos son dos colas en serie. Cuántas personas atienden en
   cada una cambia por franja, las urgencias pasan primero y la curva de glucosa vuelve a las dos horas.

@@ -5,7 +5,12 @@ Es la "cañería" del profesor y el sistema de dos colas en serie del marco meto
 de punción, y lo que se acumula entre la entrada y la salida es la sala de espera.
 
 - Cada ventanilla es una persona de recepción y cada puesto una funcionaria: cada una toma al
-  siguiente paciente de su fila (las urgencias pasan primero). Cuántas ventanillas y puestos
+  siguiente paciente de su fila (las urgencias pasan primero).
+- Ventanilla: después de las urgencias, por orden de llegada (antes de la ventanilla nadie sabe
+  quién tiene hora). Puestos: urgencias; después la segunda toma de la curva (hora fija);
+  después cada agendado según la hora de su cita, o según la hora en que confirmó si llegó
+  atrasado. Quien llega temprano se atiende antes solo si no hay otro a quien ya le toca: un
+  puesto libre nunca queda esperando. Cuántas ventanillas y puestos
   están abiertos cambia por franja; al cerrar, se termina la atención en curso.
 - La curva de glucosa vuelve a la fila dos horas después de la primera toma.
 
@@ -44,6 +49,7 @@ class Pacientes:
     orden: np.ndarray | None = None        # desempate en la fila (hora en que se puso en ella)
     sin_factor: np.ndarray | None = None   # True: su duración ya es la definitiva
     puesto_ini: np.ndarray | None = None   # puesto que ocupa en t0 (etapas 3 y 4)
+    hora_cita: np.ndarray | None = None    # hora de la cita (NaN: urgencia o sin cita conocida)
 
     def __len__(self) -> int:
         return len(self.llegada)
@@ -101,6 +107,13 @@ def simular(p: Pacientes, puestos_por_franja: list[int], n_ventanillas: int | li
     etapa_ini = np.zeros(n, int) if p.etapa is None else p.etapa
     orden = entrada if p.orden is None else p.orden
     puesto_ini = np.full(n, np.nan) if p.puesto_ini is None else p.puesto_ini
+    cita = np.full(n, np.nan) if p.hora_cita is None else np.asarray(p.hora_cita, float)
+
+    def turno(i: int, ahora: float) -> float:
+        """Lugar en la fila de los puestos: la hora de su cita, o ahora si ya pasó (o no tiene)."""
+        if p.urgencia[i] or np.isnan(cita[i]):
+            return ahora
+        return max(ahora, float(cita[i]))
 
     llv = np.full(n, np.nan); conf = np.full(n, np.nan)
     ll1 = np.full(n, np.nan); f1 = np.full(n, np.nan)
@@ -143,7 +156,7 @@ def simular(p: Pacientes, puestos_por_franja: list[int], n_ventanillas: int | li
             a_la_fila(i, 1, float(orden[i]), 2)
         elif not hay_ventanilla:
             llv[i] = conf[i] = env.now
-            a_la_fila(i, prio, env.now, 1)
+            a_la_fila(i, prio, turno(i, env.now), 1)
         else:
             # quien ya estaba en ventanilla en t0 termina primero
             clave = (-1 if e == 5 else prio, float(orden[i]), next(seq))
@@ -176,7 +189,7 @@ def simular(p: Pacientes, puestos_por_franja: list[int], n_ventanillas: int | li
             yield env.timeout(float(p.ventanilla[i]))
             cuenta["en_ventanilla"] -= 1
             conf[i] = env.now
-            a_la_fila(i, 0 if p.urgencia[i] else 2, env.now, 1)
+            a_la_fila(i, 0 if p.urgencia[i] else 2, turno(i, env.now), 1)
 
     def atender(k: int, i: int, etapa: int):
         if etapa == 1:

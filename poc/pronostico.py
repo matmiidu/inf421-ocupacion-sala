@@ -62,7 +62,10 @@ def _fijos(fijos: pd.DataFrame, t0: float, modelo: Modelo, rng: np.random.Genera
 
     vent[en_vent] = np.maximum(vent[en_vent] - (t0 - llv[en_vent]), 0.2)
     etapa[en_vent] = 5; orden[en_vent] = llv[en_vent]
-    etapa[espera_box] = 1; orden[espera_box] = conf[espera_box]
+    cita = fijos["hora_agendada"].to_numpy(float) if "hora_agendada" in fijos else np.full(n, np.nan)
+    urg_f = fijos["urgencia"].to_numpy(bool)
+    turno = np.where(urg_f | np.isnan(cita), conf, np.fmax(conf, cita))   # fila de los puestos por hora de la cita
+    etapa[espera_box] = 1; orden[espera_box] = turno[espera_box]
     etapa[espera2] = 2; entrada[espera2] = np.maximum(f1[espera2] + ESPERA_CURVA_MIN, t0)
     orden[espera2] = entrada[espera2]
     etapa[en_box1] = 3; orden[en_box1] = ll1[en_box1]; sin_factor[en_box1] = True
@@ -85,7 +88,7 @@ def muestrear_dia(modelo: Modelo, agenda: pd.DataFrame, servicio: Servicio, rng:
     ml, md, mo = modelo.llegadas, modelo.despacho, modelo.ocupacion
     t0 = estado.t0 if estado else 0.0
     ag = agenda
-    columnas = ["id_visita", "id_agenda", "llegada", "puesto1", "puesto2", "acompanantes"] + CAMPOS
+    columnas = ["id_visita", "id_agenda", "hora_agendada", "llegada", "puesto1", "puesto2", "acompanantes"] + CAMPOS
     fijos = pd.DataFrame({**{c: pd.Series(dtype=float) for c in columnas},
                           **{c: pd.Series(dtype=object) for c in ["grupo", "tipo", "programa", "func1", "func2"]},
                           "urgencia": pd.Series(dtype=bool)})
@@ -115,7 +118,7 @@ def muestrear_dia(modelo: Modelo, agenda: pd.DataFrame, servicio: Servicio, rng:
             p[i] = p[i] * f / (p[i] * f + 1 - p[i]) if f > 0 else 0.0
             llegada[i] = hora[i] + (rng.choice(cond) if len(cond) else 0.0)
     asiste = rng.random(len(hora)) < p
-    grupos, tipos, ids = grupos[asiste], tipos[asiste], ids[asiste]
+    grupos, tipos, ids, hora_cita = grupos[asiste], tipos[asiste], ids[asiste], hora[asiste]
     llegada = np.clip(llegada[asiste], max(t0, 0), None)
 
     ug, ul = [], []
@@ -155,7 +158,10 @@ def muestrear_dia(modelo: Modelo, agenda: pd.DataFrame, servicio: Servicio, rng:
         etapa=np.concatenate([eta_f, np.zeros(n_nuevos, int)]),
         orden=np.concatenate([ord_f, l_nuevos]),
         sin_factor=np.concatenate([sf_f, np.zeros(n_nuevos, bool)]),
-        puesto_ini=np.concatenate([pu_f, np.full(n_nuevos, np.nan)]))
+        puesto_ini=np.concatenate([pu_f, np.full(n_nuevos, np.nan)]),
+        hora_cita=np.concatenate([np.where(fijos["urgencia"].to_numpy(bool), np.nan,
+                                           fijos["hora_agendada"].to_numpy(float)),
+                                  hora_cita, np.full(len(ug) + len(s_g), np.nan)]))
     conocidos = {c: np.concatenate([con_f[c], np.full(n_nuevos, np.nan)]) for c in CAMPOS}
     acomp = rng.poisson(mo.medias(grupos_all, tipos_all)).astype(float)
     # Los acompañantes que anotó recepción se usan tal cual.

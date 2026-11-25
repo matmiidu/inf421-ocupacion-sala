@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import dataclasses
 import html
+from datetime import date, datetime
+from datetime import time as dtime
 
 import numpy as np
 import pandas as pd
@@ -77,7 +79,7 @@ h1, h2, h3 {letter-spacing: -0.01em;}
 
 # --------------------------------------------------------------------- utilidades
 def nombre_dia(fecha: str) -> str:
-    f = pd.Timestamp(fecha)
+    f = pd.Timestamp(str(fecha).removeprefix(vivo.PREFIJO_REAL))
     return f"{DIAS_SEMANA[f.weekday()]} {f.day:02d}-{f.month:02d}-{f.year}"
 
 
@@ -293,42 +295,177 @@ def donde_esta(v) -> str:
 
 
 # --------------------------------------------------------------------- 1. recepción
-def pagina_recepcion():
+VELOCIDADES = {"Pausa": None, "Normal": (5, 15), "Rápida": (15, 15)}   # (minutos simulados, cada tantos segundos)
+
+
+@st.fragment(run_every=5)
+def reloj_automatico(fecha: str):
+    """La simulación avanza sola mientras esta pestaña está abierta."""
+    vel = VELOCIDADES.get(st.session_state.get("velocidad", "Normal"))
+    if vel and vivo.avance_automatico(fecha, *vel):
+        st.rerun(scope="app")
+
+
+def _minutos_reloj() -> float:
+    ahora = datetime.now()
+    return ahora.hour * 60 + ahora.minute + ahora.second / 60 - 8 * 60
+
+
+def ahora_real() -> float:
+    """Minutos desde las 8:00 con la hora del computador (o la hora elegida para probar)."""
+    return _minutos_reloj() + st.session_state.get("desfase_real", 0.0)
+
+
+@st.fragment(run_every=20)
+def refresco_real(minuto: int):
+    """La pestaña de uso real se actualiza sola cada minuto."""
+    if int(ahora_real()) != minuto:
+        st.rerun(scope="app")
+
+
+def pagina_simulacion():
+    pagina_sala(real=False)
+
+
+def pagina_real():
+    pagina_sala(real=True)
+
+
+def controles_simulacion(fecha, t, cerrado):
+    st.caption("Demostración con pacientes virtuales: llegan, esperan y se atienden solos, y responden a la dotación "
+               "que se aplique. Se puede anotar a mano encima de ellos.")
+    b = st.columns(5)
+    for col, (et, m) in zip(b[:3], [("+5 min", 5), ("+15 min", 15), ("+1 hora", 60)]):
+        if col.button(et, disabled=cerrado or t >= JORNADA_MIN, width="stretch"):
+            vivo.avanzar(fecha, t + m); st.rerun()
+    if b[3].button("Cerrar día", disabled=cerrado, width="stretch", help="Termina el día y lo suma al aprendizaje"):
+        vivo.cerrar_dia(fecha); st.cache_resource.clear(); st.cache_data.clear(); st.rerun()
+    if b[4].button("Reiniciar", width="stretch", help="Vuelve a las 8:00 con la dotación original"):
+        vivo.reiniciar_dia(fecha); st.cache_data.clear()
+        for k in ("ultimo", "ultimo_ticket"):
+            st.session_state.pop(k, None)
+        st.rerun()
+    vel = st.segmented_control("Avance automático", list(VELOCIDADES), default="Normal", key="velocidad",
+                               help="Normal: 5 minutos del día cada 15 segundos (la jornada dura unos 25 minutos). "
+                                    "Rápida: 15 minutos cada 15 segundos. Al terminar la jornada, el día vuelve a empezar.")
+    if vel and VELOCIDADES[vel]:
+        st.caption(f"Avanza solo: {VELOCIDADES[vel][0]} minutos del día cada {VELOCIDADES[vel][1]} segundos.")
+    if not cerrado:
+        reloj_automatico(fecha)
+
+
+def controles_real(fecha, cerrado):
+    st.caption("Uso real: sin pacientes virtuales y con la hora del computador. Cada número es una persona de verdad. "
+               "Se guarda aparte de la simulación y, al cerrar el día, el modelo aprende de él.")
+    b = st.columns(2)
+    if b[0].button("Cerrar el día", disabled=cerrado, width="stretch",
+                   help="Termina el día y lo suma a lo que aprende el modelo"):
+        vivo.cerrar_dia_real(fecha); st.cache_resource.clear(); st.cache_data.clear()
+        avisar("Día cerrado: el modelo lo usará para aprender"); st.rerun()
+    with b[1].popover("Borrar lo de hoy", width="stretch"):
+        st.caption("Borra todo lo registrado hoy en esta pestaña (por ejemplo, después de practicar).")
+        if st.button("Sí, borrar", type="primary"):
+            vivo.borrar_dia_real(fecha); st.cache_resource.clear(); st.cache_data.clear()
+            for k in ("ultimo", "ultimo_ticket"):
+                st.session_state.pop(k, None)
+            avisar("Registro de hoy borrado"); st.rerun()
+
+
+def ajustes_real(fecha, servicio, agenda):
+    with st.expander("Probar a otra hora"):
+        st.caption("Para practicar o presentar fuera del horario de atención (8:00 a 16:30): el reloj parte en la "
+                   "hora elegida y sigue avanzando en tiempo real.")
+        c1, c2, c3 = st.columns([2, 1, 1])
+        h = c1.time_input("Hora", dtime(9, 0), step=300, label_visibility="collapsed")
+        if c2.button("Usar esta hora", width="stretch"):
+            st.session_state["desfase_real"] = (h.hour * 60 + h.minute - 8 * 60) - _minutos_reloj()
+            st.rerun()
+        if c3.button("Hora real", width="stretch", disabled="desfase_real" not in st.session_state):
+            st.session_state.pop("desfase_real", None); st.rerun()
+    with st.expander("Turno de hoy y agenda del día"):
+        c = st.columns(3)
+        pm = c[0].number_input("Puestos hasta las 10:00", 1, 7, int(servicio.puestos_manana))
+        pt = c[1].number_input("Puestos desde las 10:00", 1, 7, int(servicio.puestos_tarde))
+        nv = c[2].number_input("Ventanillas", 1, 3, int(servicio.n_ventanillas))
+        st.caption("Quién está en cada puesto (nombre o código). Con esto el modelo aprende qué tan rápida es cada una.")
+        cols = st.columns(7)
+        funcs = [cols[k].text_input(f"Puesto {k + 1}", servicio.funcionarias[k] if k < len(servicio.funcionarias)
+                                    else f"Puesto {k + 1}") for k in range(7)]
+        if st.button("Guardar turno"):
+            vivo.guardar_turno(fecha, pm, pt, nv, funcs); st.cache_data.clear()
+            avisar("Turno guardado"); st.rerun()
+        st.divider()
+        st.markdown(f"**Agenda del día** (opcional) · {len(agenda)} citas cargadas")
+        st.caption("Planilla CSV con las columnas hora, examen, edad y programa. Con la agenda, la ventanilla elige la "
+                   "cita y el modelo estima cuántos más van a llegar y a qué hora. Sin agenda, la ventanilla anota la "
+                   "hora de la cita a mano y el modelo solo cuenta a los que ya llegaron.")
+        ejemplo = pd.DataFrame({"hora": ["08:00", "08:05", "08:10"],
+                                "examen": ["Sangre en ayuno", "Sangre", "Curva de glucosa"],
+                                "edad": ["Adulto mayor (65+)", "Adulto (15-64)", "Niño (0-14)"],
+                                "programa": ["Oncología", "Lista de espera", "Trasplante"]})
+        st.download_button("Descargar planilla de ejemplo", ejemplo.to_csv(index=False).encode("utf-8-sig"),
+                           "agenda_ejemplo.csv", "text/csv")
+        archivo = st.file_uploader("Cargar agenda", type="csv", label_visibility="collapsed")
+        if archivo is not None and st.button("Cargar esta agenda", type="primary"):
+            n, problemas = vivo.cargar_agenda(fecha, pd.read_csv(archivo))
+            for p_ in problemas[:5]:
+                st.error(p_)
+            if n:
+                st.cache_data.clear(); avisar(f"Agenda cargada: {n} citas"); st.rerun()
+
+
+def pagina_sala(real: bool):
     mostrar_aviso_pendiente()
-    fecha = fecha_vivo
-    t = vivo.reloj(fecha)
+    if real:
+        fecha = vivo.clave_real(date.today())
+        vivo.asegurar_dia_real(fecha)
+        t = ahora_real()
+    else:
+        fecha = fecha_vivo
+        t = vivo.reloj(fecha)
     cerrado = bool(db.leer("dias", fecha)["cerrado"].iloc[0])
+    titulo = "Ventanilla: uso real" if real else "Simulación de la sala"
     c1, c2 = st.columns([4, 5])
-    c1.markdown(f"<div class='encabezado'><div><div class='titulo'>Recepción y sala de espera</div>"
+    c1.markdown(f"<div class='encabezado'><div><div class='titulo'>{titulo}</div>"
                 f"<div class='sub'>{nombre_dia(fecha)}</div></div>"
-                f"<div><div class='reloj-et'>Hora</div><div class='reloj'>{a_hora(t)}</div></div></div>",
+                f"<div><div class='reloj-et'>Hora</div><div class='reloj'>{a_hora(max(t, 0))}</div></div></div>",
                 unsafe_allow_html=True)
     with c2:
-        st.caption("Demostración: los demás pacientes son virtuales y avanzan con el reloj, respondiendo a la "
-                   "dotación que se aplique.")
-        b = st.columns(5)
-        for col, (et, m) in zip(b[:3], [("+5 min", 5), ("+15 min", 15), ("+1 hora", 60)]):
-            if col.button(et, disabled=cerrado or t >= JORNADA_MIN, width="stretch"):
-                vivo.avanzar(fecha, t + m); st.rerun()
-        if b[3].button("Cerrar día", disabled=cerrado, width="stretch", help="Termina el día y lo suma al aprendizaje"):
-            vivo.cerrar_dia(fecha); st.cache_resource.clear(); st.cache_data.clear(); st.rerun()
-        if b[4].button("Reiniciar", width="stretch", help="Vuelve a las 8:00 con la dotación original"):
-            vivo.reiniciar_dia(fecha); st.cache_data.clear(); st.session_state.pop("ultimo", None); st.session_state.pop("ultimo_ticket", None); st.rerun()
-    if cerrado:
-        st.info("Este día está cerrado y ya forma parte de lo que aprendió el modelo. Usa Reiniciar para repetir la demostración.")
-        return
-
+        if real:
+            controles_real(fecha, cerrado)
+        else:
+            controles_simulacion(fecha, t, cerrado)
     agenda = db.leer("agenda", fecha)
     servicio = db.servicio(fecha)
+    if real:
+        ajustes_real(fecha, servicio, agenda)
+    if cerrado:
+        st.info("Este día está cerrado y ya forma parte de lo que aprendió el modelo. "
+                + ("Para practicar de nuevo, usa \"Borrar lo de hoy\"." if real else
+                   "Usa Reiniciar para repetir la demostración."))
+        return
+    if real:
+        if not 0 <= t <= JORNADA_MIN:
+            st.warning("Fuera del horario de atención (8:00 a 16:30). Para practicar o presentar ahora, usa "
+                       "\"Probar a otra hora\".")
+            return
+        refresco_real(int(t))
+
     r = vivo.registro(fecha)
-    pr, dot, pr_plan, personas, lista, ep, cambia, r_mod = calcular_vivo(fecha, t, firma_registro(r, servicio), n_hist,
+    t_calc = float(np.ceil(t)) if real else t       # en uso real se recalcula una vez por minuto
+    pr, dot, pr_plan, personas, lista, ep, cambia, r_mod = calcular_vivo(fecha, t_calc, firma_registro(r, servicio), n_hist,
                                                                    meta_v, meta_p, clave_datos())
     ahora = vivo.resumen_ahora(r)
     k = min(int(t // 30), N_FRANJAS - 1)
     abiertos_p, abiertas_v = servicio.puestos_por_franja()[k], servicio.ventanillas_por_franja()[k]
     agend, urg = (pr.sondas.get(x, np.array([np.nan])) for x in ("agendado", "urgencia"))
-    mezcla = agenda["tipo"].value_counts(normalize=True).to_dict()
-    at30 = pr.atenciones(t, t + 30)
+    if len(agenda):
+        mezcla = agenda["tipo"].value_counts(normalize=True).to_dict()
+    elif r["tipo"].notna().any():
+        mezcla = r["tipo"].dropna().value_counts(normalize=True).to_dict()
+    else:
+        mezcla = {"Sangre": 1.0}
+    at30 = pr.atenciones(t_calc, t_calc + 30)
     kpis([
         ("Personas en la sala", f"{coma(personas, 0)}", f"de {SILLAS} sillas, con acompañantes", personas >= SILLAS),
         ("Esperando ventanilla", ahora["por_ventanilla"], f"{ahora['en_ventanilla']} en ventanilla, {abiertas_v} abiertas", False),
@@ -342,8 +479,8 @@ def pagina_recepcion():
 
     izq, der = st.columns([2, 3], gap="large")
     with izq:
-        panel_totem(fecha, t)
-        panel_ventanilla(fecha, t, servicio, agenda, r, abiertas_v)
+        panel_totem(fecha, t, real)
+        panel_ventanilla(fecha, t, servicio, agenda, r, abiertas_v, real)
         tarjeta_paciente(r, pr, t)
     with der:
         st.markdown("#### Recomendaciones para el personal")
@@ -396,13 +533,13 @@ def pagina_recepcion():
             st.markdown(f"**{t_}.** {d_}")
 
 
-def panel_totem(fecha, t):
+def panel_totem(fecha, t, real=False):
     st.markdown("#### 1. Tótem: llega un paciente")
     st.caption("Saca su número. Todavía no se sabe a qué viene: eso se anota en la ventanilla.")
     c1, c2 = st.columns(2)
     for col, (texto, urg) in zip((c1, c2), [("Número con hora", False), ("Número de urgencia", True)]):
         if col.button(texto, width="stretch", key=f"totem_{urg}"):
-            idv, msg = vivo.sacar_numero(fecha, t, urg)
+            idv, msg = (vivo.sacar_numero_real if real else vivo.sacar_numero)(fecha, t, urg)
             if idv is not None:
                 st.session_state["ultimo_ticket"] = (fecha, msg)
             avisar(msg); st.rerun()
@@ -411,7 +548,7 @@ def panel_totem(fecha, t):
         st.markdown(f"Último número entregado: **{ticket[1]}**")
 
 
-def panel_ventanilla(fecha, t, servicio, agenda, r, abiertas_v):
+def panel_ventanilla(fecha, t, servicio, agenda, r, abiertas_v, real=False):
     st.markdown("#### 2. Ventanilla")
     cola = vivo.fila_ventanilla(r, t)
     atendiendo = vivo.en_ventanilla(r)
@@ -432,16 +569,25 @@ def panel_ventanilla(fecha, t, servicio, agenda, r, abiertas_v):
                                        format_func=lambda n: f"N.º {n}") or elegido
     idv = nums[elegido]
     v = atendiendo[atendiendo["id_visita"] == idv].iloc[0]
-    orden = vivo.orden_del_paciente(fecha, idv)
+    orden = (vivo.orden_del_paciente(fecha, idv) if not real else
+             {"urgencia": bool(v["urgencia"]), "id_agenda": None, "grupo": None, "tipo": None, "programa": None})
     with st.container(border=True):
         st.markdown(f"**Número {elegido}** · sacó número {'de urgencia' if v['urgencia'] else 'con hora'} · "
                     f"llamado a las {hora(v['llamado_v'])}")
-        st.caption("Se anota lo que dice la orden del paciente. En la demostración viene precargado con la orden "
-                   "del paciente virtual; se puede cambiar.")
+        st.caption("Se anota lo que dice la orden del paciente. La cita se busca por su RUT en la agenda del hospital; "
+                   "el panel no guarda el RUT ni el nombre, solo el número."
+                   + ("" if real else " En la simulación viene precargado con la orden del paciente virtual."))
         tipo_p = st.segmented_control("Paciente", ["Con hora", "Urgencia"], key=f"vt_tipo_{idv}",
                                       default="Urgencia" if orden["urgencia"] else "Con hora")
-        id_cita = grupo = tipo = programa = None
-        if tipo_p == "Urgencia":
+        id_cita = grupo = tipo = programa = hora_cita = None
+        if tipo_p == "Con hora" and not len(agenda):
+            st.caption("No hay agenda cargada: anota la hora de la cita y lo que dice la orden.")
+            h = st.time_input("Hora de la cita", value=None, step=300, key=f"vt_hora_{idv}")
+            hora_cita = h.hour * 60 + h.minute - 8 * 60 if h is not None else None
+            tipo = st.pills("A qué viene", TIPOS, key=f"vt_ex_{idv}")
+            grupo = st.pills("Edad", GRUPOS, key=f"vt_ed_{idv}")
+            programa = st.pills("Programa", PROGRAMAS, key=f"vt_pr_{idv}")
+        elif tipo_p == "Urgencia":
             tipo = st.pills("A qué viene", TIPOS, key=f"vt_ex_{idv}",
                             default=orden["tipo"] if orden["urgencia"] else "Sangre")
             grupo = st.pills("Edad", GRUPOS, key=f"vt_ed_{idv}", default=orden["grupo"])
@@ -462,10 +608,13 @@ def panel_ventanilla(fecha, t, servicio, agenda, r, abiertas_v):
                 if opciones else None
         acomp = st.segmented_control("Acompañantes que se ven (opcional)", ["0", "1", "2", "3"], key=f"vt_ac_{idv}",
                                      help="Nunca se le pregunta al paciente. Si no se anota, el sistema lo estima.")
-        listo = (tipo_p == "Con hora" and id_cita is not None) or (tipo_p == "Urgencia" and all([tipo, grupo, programa]))
+        sin_agenda = tipo_p == "Con hora" and not len(agenda)
+        listo = ((tipo_p == "Con hora" and id_cita is not None)
+                 or ((tipo_p == "Urgencia" or sin_agenda) and all([tipo, grupo, programa])
+                     and (hora_cita is not None or not sin_agenda)))
         if st.button("Confirmar", type="primary", width="stretch", disabled=not listo, key=f"vt_ok_{idv}"):
             msg = vivo.confirmar(fecha, t, idv, tipo_p == "Urgencia", id_cita, grupo, tipo, programa,
-                                 int(acomp) if acomp is not None else None, agenda)
+                                 int(acomp) if acomp is not None else None, agenda, hora_cita=hora_cita)
             if msg.startswith("Número") and "confirmado" in msg:
                 st.session_state["ultimo"] = idv
                 avisar(msg); st.rerun()
@@ -555,7 +704,9 @@ def panel_filas(r, pr, t):
                 "Examen": np.where(listos["_etapa"] == 2, "Curva (2.ª toma)", listos["tipo"]),
                 "Edad": listos["grupo"].astype(str).str.split(" (", regex=False).str[0],
                 "Programa": listos["programa"],
-                "Prioridad": np.select([listos["_p"] == 0, listos["_p"] == 1], ["Urgencia", "Hora fija"], ""),
+                "Su hora": np.where(listos["urgencia"], "Urgencia", listos["hora_agendada"].map(hora)),
+                "Prioridad": np.select([listos["_p"] == 0, listos["_p"] == 1, listos["hora_agendada"] > t],
+                                       ["Urgencia", "2.ª toma (hora fija)", "Llegó antes de su hora"], "Le toca"),
                 "Lleva": (t - listos["llegada"]).round(0).astype(int).astype(str) + " min",
                 "Lo llaman cerca de": [a if e == 1 else b for e, a, b in
                                        zip(listos["_etapa"], est(listos, "llamado"), est(listos, "llamado2"))],
@@ -565,8 +716,10 @@ def panel_filas(r, pr, t):
         if len(curva):
             st.caption("Curva de glucosa entre las dos tomas: " + ", ".join(
                 f"n.º {int(x.numero)} (2.ª toma desde las {hora(x.fin1 + ESPERA_CURVA_MIN)})" for x in curva.itertuples()))
-        st.caption("Orden: urgencias; después, la segunda toma de la curva (tiene hora fija); después, por orden de "
-                   "confirmación. En rojo, Oncología o Trasplante (inmunodeprimidos).")
+        st.caption("Orden: urgencias; después, la segunda toma de la curva (tiene hora fija); después, cada uno según "
+                   "la hora de su cita (si llegó atrasado, desde que confirmó). Quien llegó antes de su hora pasa antes "
+                   "solo si queda un puesto libre sin nadie a quien ya le toque. En rojo, Oncología o Trasplante "
+                   "(inmunodeprimidos).")
 
 
 def _resaltar_programa(sty):
@@ -658,7 +811,7 @@ def patron_historico(n_historia: int, _clave: tuple) -> pd.DataFrame:
         medias = mod.ocupacion.medias(r["grupo"].to_numpy(), r["tipo"].to_numpy())
         acomp = np.where(r["acompanantes"].notna(), r["acompanantes"], medias)
         t = indicadores_franja(r.reset_index(drop=True), db.servicio(fecha), acomp)
-        t["Día"] = DIAS_SEMANA[pd.Timestamp(fecha).weekday()]
+        t["Día"] = DIAS_SEMANA[pd.Timestamp(str(fecha).removeprefix(vivo.PREFIJO_REAL)).weekday()]
         filas.append(t)
     return pd.concat(filas) if filas else pd.DataFrame()
 
@@ -916,7 +1069,7 @@ def pagina_verificacion():
                 f"- Franja con más llegadas: {val['Franja con más llegadas']} (declarado: peak de 8:00 a 10:00).\n"
                 f"- Franjas con la sala sobre las 14 sillas: {val['Franjas con la sala sobre las 14 sillas (promedio)']}; "
                 f"en la peor, {coma(val['Personas en la sala en la peor franja (promedio)'], 0)} personas en promedio.\n"
-                "- En la misma reunión se revisa la pantalla de Recepción, para confirmar que se puede usar sin interrumpir la atención.")
+                "- En la misma reunión se revisa la pestaña Ventanilla (uso real), para confirmar que se puede usar sin interrumpir la atención.")
     st.markdown("#### Registro (OE1): cobertura del proceso")
     tabla(cubre_el_proceso().assign(Cubierta="Sí"))
 
@@ -1008,7 +1161,7 @@ def pagina_aprende():
 # --------------------------------------------------------------------- 6. cómo funciona
 PROFE = [
     ("28-10, 00:37", "Definir qué va a predecir el modelo: la espera del próximo paciente y la capacidad de la sala",
-     "Recepción: a qué hora llaman y a qué hora sale cada paciente, cuánto espera quien llega ahora y cuántos se atienden en 30 minutos"),
+     "Simulación y Ventanilla: a qué hora llaman y a qué hora sale cada paciente, cuánto espera quien llega ahora y cuántos se atienden en 30 minutos"),
     ("28-10, 00:53", "Definir de manera tajante los datos de entrada y de salida, y cómo se usa esa salida",
      "Cada número del panel dice qué hacer con él (Recomendaciones) y abajo están las entradas y salidas de cada submodelo"),
     ("28-10, 01:51", "Pensarlo como una cañería: flujo de entrada, un bloqueo y un estanque que se llena",
@@ -1058,7 +1211,7 @@ def pagina_como():
 
     st.markdown("#### Cómo se alinea con el informe 2")
     tabla(pd.DataFrame([
-        ("OE1", "Registro de eventos", "Tótem, ventanilla y puestos: un clic por evento, reglas de consistencia", "Recepción"),
+        ("OE1", "Registro de eventos", "Tótem, ventanilla y puestos: un clic por evento, reglas de consistencia", "Simulación y Ventanilla (uso real)"),
         ("OE2", "Simulador", "Hospital virtual con SimPy, escenario base calibrado a 8 minutos de espera", "Escenarios"),
         ("OE3", "Indicadores por franja", "Mapa de calor, personas frente a 14 sillas, espera por etapa y P90", "Plan del día"),
         ("OE4", "Escenarios y contraste de la hipótesis", "81 escenarios con 30 réplicas y sensibilidad", "Escenarios"),
@@ -1104,7 +1257,8 @@ def pagina_como():
 
 
 pg = st.navigation([
-    st.Page(pagina_recepcion, title="Recepción", url_path="recepcion", default=True),
+    st.Page(pagina_simulacion, title="Simulación", url_path="simulacion", default=True),
+    st.Page(pagina_real, title="Ventanilla (uso real)", url_path="ventanilla"),
     st.Page(pagina_plan, title="Plan del día", url_path="plan"),
     st.Page(pagina_escenarios, title="Escenarios", url_path="escenarios"),
     st.Page(pagina_verificacion, title="Verificación", url_path="verificacion"),

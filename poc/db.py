@@ -117,13 +117,14 @@ def datos_entrenamiento(n_historia: int | None = None, ruta: Path = RUTA) -> dic
     """Solo los días cerrados: un día a medias haría creer que faltaron los que aún no llegan.
 
     n_historia limita cuántos días de historia se usan (para mostrar la calibración en el tiempo);
-    los días de la demostración que se hayan cerrado se suman siempre.
+    los días de la demostración y los días reales (pestaña Ventanilla) que se hayan cerrado se
+    suman siempre.
     """
     dias = leer("dias", ruta=ruta).query("cerrado == 1")
     hist = dias[dias["conjunto"] == "historia"]["fecha"].sort_values()
     if n_historia is not None:
         hist = hist.iloc[:n_historia]
-    usar = set(hist) | set(dias[dias["conjunto"] == "futuro"]["fecha"])
+    usar = set(hist) | set(dias[dias["conjunto"].isin(["futuro", "real"])]["fecha"])
     out = {}
     for t in ["agenda", "registro", "conteos", "marcas"]:
         df = leer(t, ruta=ruta)

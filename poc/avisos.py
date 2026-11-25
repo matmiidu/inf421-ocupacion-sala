@@ -94,7 +94,7 @@ def avisos(dot, pr, pr_plan, registro: pd.DataFrame, t: float, personas_ahora: f
             n_nec = int(tab.loc[a:b, necesita].max())
             out.append(Aviso(
                 "pronto",
-                f"Entre las {a_hora(max(inicio(a), t))} y las {fin(b)} bastan {n_nec} en {donde}: "
+                f"Entre las {a_hora(max(inicio(a), t))} y las {fin(b)} {_plural(n_nec, "basta", "bastan")} {n_nec} en {donde}: "
                 f"{sobra} {_plural(sobra, uno, varios)} {_plural(sobra, 'puede', 'pueden')} apoyar en otra tarea",
                 "Con menos personas la espera igual queda dentro de la meta. Es capacidad ociosa: sirve para reforzar "
                 "recepción, preparar insumos o cubrir colaciones sin que se forme fila.", True))
@@ -137,13 +137,17 @@ def avisos(dot, pr, pr_plan, registro: pd.DataFrame, t: float, personas_ahora: f
                 "ahora", f"{n} {_plural(n, 'paciente', 'pacientes')} de Oncología o Trasplante "
                          f"{_plural(n, 'espera', 'esperan')} con la sala llena",
                 f"Números {nums}. Son pacientes inmunodeprimidos: conviene llamarlos primero o que esperen en un lugar aparte."))
-        largo = esperan[(t - esperan["llegada"]) > espera_ventanilla + espera_puesto + 10]
+        # a quien llegó antes de su hora se le cuenta la espera desde su hora
+        desde = esperan["llegada"]
+        if "hora_agendada" in esperan:
+            desde = np.fmax(desde, esperan["hora_agendada"].where(~esperan["urgencia"].astype(bool)))
+        largo = esperan[(t - desde) > espera_ventanilla + espera_puesto + 10]
         if len(largo):
-            peor = largo.sort_values("llegada").iloc[0]
+            peor = largo.loc[desde[largo.index].idxmin()]
             n = len(largo)
             ayuno = largo["tipo"].isin(["Sangre en ayuno", "Curva de glucosa"]).sum()
             out.append(Aviso(
-                "pronto", f"El número {int(num[peor.name])} lleva {minutos(t - peor['llegada'])} esperando",
+                "pronto", f"El número {int(num[peor.name])} lleva {minutos(t - desde[peor.name])} esperando",
                 f"{n} {_plural(n, 'paciente lleva', 'pacientes llevan')} más de "
                 f"{minutos(espera_ventanilla + espera_puesto + 10)} en la sala"
                 + (f", {ayuno} en ayuno: revisar que no se les venza el ayuno." if ayuno else ".")))

@@ -105,7 +105,8 @@ def realizar_dia(agenda: pd.DataFrame, servicio: Servicio, m: Mundo,
         if t == "Curva de glucosa":
             box2[sel] = lognormal(rng, *m.box[t], sel.sum())
     curva = (vis["tipo"] == "Curva de glucosa").to_numpy()
-    pac = Pacientes(llegada=llegada, curva=curva, urgencia=vis["urgencia"].to_numpy(),
+    pac = Pacientes(hora_cita=vis["hora_agendada"].to_numpy(float),
+                    llegada=llegada, curva=curva, urgencia=vis["urgencia"].to_numpy(),
                     ventanilla=lognormal(rng, *m.ventanilla, n), box1=box1, box2=box2)
     factores = [m.velocidad_func[tm] for tm in servicio.funcionarias]
     medias = np.array([m.acompanantes[(g, t)] for g, t in zip(vis["grupo"], vis["tipo"])])

@@ -7,7 +7,8 @@ Para cada franja se busca la menor cantidad de personas con la que 9 de cada 10 
 llegan en esa franja esperan menos que la meta:
 
 - recepción: hasta que lo llaman a la ventanilla (meta por defecto: 8 minutos);
-- puestos: desde que confirma en ventanilla hasta que lo llaman al puesto (meta: 7 minutos).
+- puestos: desde que confirma en ventanilla (o desde la hora de su cita, si llegó antes) hasta
+  que lo llaman al puesto (meta: 7 minutos).
 
 Las franjas se deciden en orden: lo que se decide para las 9:00 cambia la fila que hereda la
 franja de las 9:30. Cada candidato se prueba con las mismas réplicas del día (los mismos
@@ -74,7 +75,13 @@ def dotacion_necesaria(modelo: Modelo, agenda: pd.DataFrame, servicio: Servicio,
             aqui = (p.llegada >= max(a, t0)) & (p.llegada < b)
             lleg += int(aqui.sum())
             ev.append(rec.llamado_v[aqui] - p.llegada[aqui])
-            ep.append(rec.llamado1[aqui] - rec.confirmacion[aqui])
+            # quien llegó antes de su hora espera su turno por regla, no por falta de personal:
+            # su espera en el puesto se cuenta desde su hora
+            desde = rec.confirmacion[aqui]
+            if p.hora_cita is not None:
+                c = p.hora_cita[aqui]
+                desde = np.where(np.isnan(c) | p.urgencia[aqui], desde, np.fmax(desde, c))
+            ep.append(rec.llamado1[aqui] - desde)
         return _p90(np.concatenate(ev)), _p90(np.concatenate(ep)), lleg / len(dias)
 
     def minimo(k: int, que: str, tope: int, meta: float) -> tuple[int, tuple]:
