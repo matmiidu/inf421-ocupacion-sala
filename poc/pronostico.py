@@ -167,6 +167,41 @@ def muestrear_dia(modelo: Modelo, agenda: pd.DataFrame, servicio: Servicio, rng:
     return pac, acomp, conocidos, ident
 
 
+def suponer_sin_confirmar(registro: pd.DataFrame, agenda: pd.DataFrame, modelo: Modelo, t0: float) -> pd.DataFrame:
+    """Antes de la ventanilla no se sabe a qué viene cada paciente: solo su número, su llegada y
+    si sacó número de urgencia. Para estimar, se supone lo más probable:
+
+    - con hora: es la cita pendiente cuya llegada esperada (hora de la cita más la anticipación
+      que aprendió el submodelo de llegadas) queda más cerca de su hora de llegada. Así esa cita
+      no se vuelve a contar como alguien que todavía puede llegar;
+    - urgencia: examen de sangre y el grupo de edad más común entre las urgencias.
+
+    Cuando confirma en ventanilla, lo supuesto se reemplaza por lo anotado.
+    """
+    r = registro.copy()
+    falta = (r["llegada"] <= t0) & r["confirmacion"].isna() & r["tipo"].isna()
+    if not falta.any():
+        return r
+    ml = modelo.llegadas
+    confirmadas = set(r.loc[~falta, "id_agenda"].dropna().astype(int))
+    pend = agenda[~agenda["id_agenda"].isin(confirmadas)].copy()
+    pend["esperada"] = pend["hora_agendada"].to_numpy(float) + np.array(
+        [ml.adelanto_media[(g, t)] for g, t in zip(pend["grupo"], pend["tipo"])], float)
+    grupo_urg = max(ml.mezcla_urgencias, key=ml.mezcla_urgencias.get) if ml.mezcla_urgencias else GRUPOS[1]
+    for c in ["grupo", "tipo", "programa"]:
+        r[c] = r[c].astype(object)
+    for i in r.index[falta].to_numpy()[np.argsort(r.loc[falta, "llegada"].to_numpy(), kind="stable")]:
+        if r.at[i, "urgencia"] or pend.empty:
+            r.at[i, "tipo"], r.at[i, "grupo"] = "Sangre", grupo_urg
+            continue
+        k = (pend["esperada"] - r.at[i, "llegada"]).abs().idxmin()
+        c = pend.loc[k]
+        r.at[i, "id_agenda"], r.at[i, "hora_agendada"] = float(c["id_agenda"]), float(c["hora_agendada"])
+        r.at[i, "grupo"], r.at[i, "tipo"] = c["grupo"], c["tipo"]
+        pend = pend.drop(k)
+    return r
+
+
 def completar(rec: Recorrido, conocidos: dict) -> Recorrido:
     for c in CAMPOS:
         k = conocidos[c]
@@ -347,7 +382,7 @@ def estado_puestos(modelo: Modelo, registro: pd.DataFrame, servicio: Servicio, t
             resto = d[d > pasado] - pasado
             if len(resto) < 30:
                 resto = rng.exponential(1.0, 300) + 0.2
-            fila.update({"Estado": "Atendiendo", "Examen": v["tipo"], "Número": int(v["id_visita"]),
+            fila.update({"Estado": "Atendiendo", "Examen": v["tipo"], "Número": int(v["numero"]) if "numero" in v else int(v["id_visita"]),
                          "Minutos en el puesto": pasado,
                          "Se libera en (min)": float(np.median(resto)),
                          "A más tardar (min, P90)": float(np.percentile(resto, 90))})

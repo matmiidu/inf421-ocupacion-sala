@@ -10,7 +10,8 @@ from poc.dotacion import dotacion_necesaria
 from poc.escenarios import Escenario, _registro, generar_dia
 from poc.indicadores import indicadores_franja, personas_por_minuto, uso_puestos
 from poc.mundo import generar_mundo
-from poc.pronostico import capacidad_maxima, estado_puestos, pronosticar
+from poc.pronostico import Estado, capacidad_maxima, estado_puestos, pronosticar, suponer_sin_confirmar
+from poc.vivo import fila_puestos, fila_ventanilla
 from poc.recomendacion import correr_citas, evaluar_acciones
 from poc.registro import revisar
 from poc.submodelos import Modelo
@@ -250,3 +251,39 @@ def test_evaluar_acciones_incluye_las_alternativas(modelo, mundo):
 def test_servicio_con_plan_por_franja():
     s = Servicio(plan_puestos=tuple([6] * 17), plan_ventanillas=tuple([3] * 17))
     assert s.puestos_por_franja()[0] == 6 and s.ventanillas_por_franja()[5] == 3
+
+
+# ------------------------------------------------------------------ tótem, ventanilla y filas
+def _sin_confirmar(registro, t0):
+    """Lo que vería el panel a las t0: quien no confirmó en ventanilla no dice a qué viene."""
+    r = estado_hasta(registro, t0).registro.copy()
+    falta = r["confirmacion"].isna()
+    r.loc[falta, ["id_agenda", "hora_agendada"]] = np.nan
+    for c in ["grupo", "tipo", "programa"]:
+        r[c] = r[c].astype(object)
+        r.loc[falta, c] = None
+    return r, falta
+
+
+def test_antes_de_ventanilla_se_supone_la_cita_sin_contarla_dos_veces(modelo, mundo):
+    d = mundo[22]
+    r, falta = _sin_confirmar(d.registro, 75.0)
+    assert falta.sum() >= 1
+    s = suponer_sin_confirmar(r, d.agenda, modelo, 75.0)
+    assert s["tipo"].notna().all() and s["grupo"].notna().all()
+    citas = s["id_agenda"].dropna().astype(int)
+    assert citas.is_unique                                   # ninguna cita se asigna dos veces
+    assert (s.loc[falta & s["urgencia"], "tipo"] == "Sangre").all()
+    assert s.loc[falta & ~s["urgencia"], "id_agenda"].notna().all()
+    pr = pronosticar(modelo, d.agenda, d.servicio, replicas=10, estado=Estado(75.0, s))
+    assert len(pr.por_paciente)
+
+
+def test_filas_respetan_las_prioridades(mundo):
+    r = estado_hasta(mundo[22].registro, 75.0).registro
+    fv = fila_ventanilla(r, 75.0)
+    assert (np.diff(fv["urgencia"].astype(int).to_numpy()) <= 0).all()      # urgencias primero
+    normales = fv[~fv["urgencia"]]
+    assert normales["llegada"].is_monotonic_increasing                     # después, por llegada
+    fp = fila_puestos(r, 75.0)
+    assert fp["_p"].is_monotonic_increasing                                 # urgencia, hora fija, resto

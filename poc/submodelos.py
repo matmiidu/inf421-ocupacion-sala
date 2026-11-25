@@ -44,7 +44,7 @@ class ModeloLlegadas:
     prior: Prior = field(default_factory=Prior)
 
     ENTRADAS = ["Agenda del día: hora, grupo etario y tipo de examen de cada cita",
-                "Historial: qué citas llegaron y a qué hora (anotación de llegada en recepción)",
+                "Historial: qué citas llegaron y a qué hora (número del tótem, unido a la cita al confirmar en ventanilla)",
                 "Historial de urgencias por franja"]
     SALIDAS = ["Probabilidad de que llegue cada paciente agendado",
                "Hora estimada de llegada de cada uno (cuántos minutos antes de su cita)",

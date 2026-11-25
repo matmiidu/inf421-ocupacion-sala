@@ -14,14 +14,14 @@ import streamlit as st
 
 from poc import db, vivo
 from poc.avisos import avisos, minutos
-from poc.config import (CATEGORIAS, ESPERA_VENTANILLA_ACEPTABLE, FICHA, GRUPOS, HORIZONTE_MIN, INMUNODEPRIMIDOS,
+from poc.config import (CATEGORIAS, ESPERA_CURVA_MIN, ESPERA_VENTANILLA_ACEPTABLE, FICHA, GRUPOS, HORIZONTE_MIN, INMUNODEPRIMIDOS,
                         JORNADA_MIN, N_FRANJAS, NIVELES, PROGRAMAS, SILLAS, TIPOS, Mundo, Prior, Servicio, a_hora,
                         etiqueta_franja)
 from poc.dotacion import ESPERA_PUESTO_ACEPTABLE, dotacion_necesaria
 from poc.escenarios import NIVELES as NIVELES_ESC
 from poc.escenarios import Escenario, correr, resumir
 from poc.indicadores import clasificar, indicadores_franja
-from poc.pronostico import Estado, capacidad_maxima, estado_puestos, pronosticar
+from poc.pronostico import Estado, capacidad_maxima, estado_puestos, pronosticar, suponer_sin_confirmar
 from poc.recomendacion import correr_citas
 from poc.registro import DICCIONARIO, cubre_el_proceso
 from poc.submodelos import Modelo, ModeloDespacho, ModeloLlegadas, ModeloOcupacion
@@ -87,6 +87,17 @@ def coma(x: float, dec: int = 1) -> str:
 
 def hora(x) -> str:
     return a_hora(x) if pd.notna(x) else ""
+
+
+def avisar(msg: str) -> None:
+    """Guarda el mensaje para mostrarlo después de recargar la página (st.rerun lo borraría)."""
+    st.session_state["_aviso"] = msg
+
+
+def mostrar_aviso_pendiente() -> None:
+    msg = st.session_state.pop("_aviso", None)
+    if msg:
+        st.toast(msg)
 
 
 def mostrar(fig: go.Figure):
@@ -196,6 +207,9 @@ GLOSARIO = [
     ("Colapso", "El nivel en que el personal marca la sala como colapsada. El sistema lo aprende de esos toques."),
     ("Personas en la sala", "Pacientes que esperan más sus acompañantes. Los acompañantes que anota recepción se usan tal "
                             "cual; los demás se estiman según la edad y el examen del paciente."),
+    ("Por confirmar", "El paciente sacó número pero aún no pasa por ventanilla: todavía no se sabe a qué viene. Para "
+                      "estimar sus horas, el sistema supone lo más probable (la cita más cercana a su llegada, o un "
+                      "examen de sangre si es urgencia) y lo corrige al confirmar."),
     ("Capacidad ociosa", "Personas que sobran en un tramo: la espera igual queda dentro de la meta sin ellas."),
 ]
 
@@ -240,7 +254,9 @@ def calcular_vivo(fecha: str, t: float, firma: tuple, n_historia: int, mv: int, 
     agenda = db.leer("agenda", fecha)
     servicio = db.servicio(fecha)
     r = vivo.registro(fecha)
-    est = Estado(t0=t, registro=r)
+    # quien aún no pasa por ventanilla no dice a qué viene: el modelo supone lo más probable
+    r_mod = suponer_sin_confirmar(r, agenda, mod, t)
+    est = Estado(t0=t, registro=r_mod)
     pr = pronosticar(mod, agenda, servicio, 30, semilla=5, estado=est)
     dot = dotacion_necesaria(mod, agenda, servicio, est, mv, mp, replicas=10, horizonte=4)
     cambia = dot.puestos != servicio.puestos_por_franja() or dot.ventanillas != servicio.ventanillas_por_franja()
@@ -248,10 +264,10 @@ def calcular_vivo(fecha: str, t: float, firma: tuple, n_historia: int, mv: int, 
     if cambia:
         s2 = dataclasses.replace(servicio, plan_puestos=tuple(dot.puestos), plan_ventanillas=tuple(dot.ventanillas))
         pr_plan = pronosticar(mod, agenda, s2, 30, semilla=5, estado=est)
-    personas = mod.ocupacion.estimar_personas(r, t) if len(r) else 0.0
+    personas = mod.ocupacion.estimar_personas(r_mod, t) if len(r) else 0.0
     lista = avisos(dot, pr, pr_plan, r, t, personas, mv, mp)
-    ep = estado_puestos(mod, r, servicio, t)
-    return pr, dot, pr_plan, personas, lista, ep, cambia
+    ep = estado_puestos(mod, r_mod, servicio, t)
+    return pr, dot, pr_plan, personas, lista, ep, cambia, r_mod
 
 
 def firma_registro(r: pd.DataFrame, servicio: Servicio) -> tuple:
@@ -278,6 +294,7 @@ def donde_esta(v) -> str:
 
 # --------------------------------------------------------------------- 1. recepción
 def pagina_recepcion():
+    mostrar_aviso_pendiente()
     fecha = fecha_vivo
     t = vivo.reloj(fecha)
     cerrado = bool(db.leer("dias", fecha)["cerrado"].iloc[0])
@@ -296,7 +313,7 @@ def pagina_recepcion():
         if b[3].button("Cerrar día", disabled=cerrado, width="stretch", help="Termina el día y lo suma al aprendizaje"):
             vivo.cerrar_dia(fecha); st.cache_resource.clear(); st.cache_data.clear(); st.rerun()
         if b[4].button("Reiniciar", width="stretch", help="Vuelve a las 8:00 con la dotación original"):
-            vivo.reiniciar_dia(fecha); st.cache_data.clear(); st.session_state.pop("ultimo", None); st.rerun()
+            vivo.reiniciar_dia(fecha); st.cache_data.clear(); st.session_state.pop("ultimo", None); st.session_state.pop("ultimo_ticket", None); st.rerun()
     if cerrado:
         st.info("Este día está cerrado y ya forma parte de lo que aprendió el modelo. Usa Reiniciar para repetir la demostración.")
         return
@@ -304,7 +321,7 @@ def pagina_recepcion():
     agenda = db.leer("agenda", fecha)
     servicio = db.servicio(fecha)
     r = vivo.registro(fecha)
-    pr, dot, pr_plan, personas, lista, ep, cambia = calcular_vivo(fecha, t, firma_registro(r, servicio), n_hist,
+    pr, dot, pr_plan, personas, lista, ep, cambia, r_mod = calcular_vivo(fecha, t, firma_registro(r, servicio), n_hist,
                                                                    meta_v, meta_p, clave_datos())
     ahora = vivo.resumen_ahora(r)
     k = min(int(t // 30), N_FRANJAS - 1)
@@ -325,7 +342,9 @@ def pagina_recepcion():
 
     izq, der = st.columns([2, 3], gap="large")
     with izq:
-        panel_anotar(fecha, t, agenda, r, pr)
+        panel_totem(fecha, t)
+        panel_ventanilla(fecha, t, servicio, agenda, r, abiertas_v)
+        tarjeta_paciente(r, pr, t)
     with der:
         st.markdown("#### Recomendaciones para el personal")
         for a in lista:
@@ -333,7 +352,7 @@ def pagina_recepcion():
         if cambia and any(a.aplicar for a in lista):
             if st.button("Aplicar la dotación recomendada desde ahora", type="primary"):
                 vivo.aplicar_plan(fecha, t, dot.puestos, dot.ventanillas)
-                st.cache_data.clear(); st.toast("Dotación aplicada: el resto del día usa el nuevo plan"); st.rerun()
+                st.cache_data.clear(); avisar("Dotación aplicada: el resto del día usa el nuevo plan"); st.rerun()
         with st.expander("Plan de las próximas 2 horas, franja por franja"):
             tb = dot.tabla
             tabla(pd.DataFrame({
@@ -345,17 +364,20 @@ def pagina_recepcion():
             }), decimales=0)
             st.caption("P90: lo que no supera 9 de cada 10 pacientes que llegan en esa franja.")
 
-    st.markdown("#### Puestos y ventanillas")
-    panel_puestos(fecha, t, servicio, r, ep, abiertas_v, ahora)
+    st.markdown("#### Filas: quién sigue")
+    panel_filas(r, pr, t)
 
-    st.markdown("#### Pacientes en la sala")
-    panel_pacientes(r, pr, t)
+    st.markdown("#### Puestos")
+    panel_puestos(fecha, t, servicio, ep)
+
+    with st.expander("Todos los pacientes en la sala"):
+        panel_pacientes(r, pr, t)
 
     st.markdown("#### Cómo va a estar la sala")
     g1, g2 = st.columns([3, 1])
     with g1:
         xs = np.arange(0, int(t) + 1, 2)
-        pasado = (xs, np.array([modelo.ocupacion.estimar_personas(r, x) for x in xs])) if len(r) else None
+        pasado = (xs, np.array([modelo.ocupacion.estimar_personas(r_mod, x) for x in xs])) if len(r) else None
         mostrar(grafico_sala(pr, modelo.ocupacion.umbral, pasado=pasado))
     with g2:
         st.markdown("**¿Cómo está la sala ahora?**")
@@ -374,86 +396,190 @@ def pagina_recepcion():
             st.markdown(f"**{t_}.** {d_}")
 
 
-def panel_anotar(fecha, t, agenda, r, pr):
-    st.markdown("#### Anotar a quien llega")
-    tipo_p = st.segmented_control("Paciente", ["Con hora", "Urgencia"], default="Con hora", key="tipo_paciente")
-    llegados = set(r["id_agenda"].dropna().astype(int)) if len(r) else set()
-    id_cita = None
-    grupo = tipo = programa = None
-    if tipo_p == "Urgencia":
-        tipo = st.pills("A qué viene", TIPOS, default="Sangre", key="u_tipo")
-        grupo = st.pills("Edad", GRUPOS, default=GRUPOS[1], key="u_grupo")
-        programa = st.pills("Programa", PROGRAMAS, default=PROGRAMAS[0], key="u_prog")
-    else:
-        pend = agenda[~agenda["id_agenda"].isin(llegados)].copy()
-        pend["dist"] = (pend["hora_agendada"] - t).abs()
-        pend = pend.sort_values("dist").head(25).sort_values("hora_agendada")
-        opciones = {int(f.id_agenda): f"{a_hora(f.hora_agendada)} · {f.tipo} · {f.grupo.split(' (')[0]} · {f.programa}"
-                    for f in pend.itertuples()}
-        id_cita = st.selectbox("Cita (las más cercanas a esta hora)", list(opciones), format_func=opciones.get) if opciones else None
-    acomp = st.segmented_control("Acompañantes que se ven (opcional)", ["0", "1", "2", "3"], key="acomp",
-                                 help="Nunca se le pregunta al paciente. Si no se anota, el sistema lo estima.")
-    ok = (id_cita is not None) if tipo_p != "Urgencia" else all([tipo, grupo, programa])
-    if st.button("Anotar llegada", type="primary", disabled=not ok, width="stretch"):
-        idv, problemas = vivo.anotar_llegada(fecha, t, agenda, id_cita, grupo, tipo, programa,
-                                             int(acomp) if acomp is not None else None)
-        if problemas:
-            st.error(" ".join(problemas))
-        else:
-            st.session_state["ultimo"] = idv
-            st.rerun()
-    ultimo = st.session_state.get("ultimo")
-    if ultimo is not None and len(r) and (r["id_visita"] == ultimo).any():
-        v = r[r["id_visita"] == ultimo].iloc[0]
-        pp = pr.por_paciente.set_index("id")
-        clave = f"v{int(ultimo)}"
-        curva = v["tipo"] == "Curva de glucosa"
-        fin = v["fin2"] if curva else v["fin1"]
-        e = pp.loc[clave] if clave in pp.index else None
-        if pd.isna(fin) and e is None:
-            return
-        # lo que ya ocurrió se muestra con la hora del registro; lo que falta, con la estimación
-        filas = [("Pasó a ventanilla a las", hora(v["llamado_v"])) if pd.notna(v["llamado_v"])
-                 else ("Pasa a ventanilla cerca de las", hora(e["ventanilla"]))]
-        if pd.notna(v["llamado1"]):
-            filas.append(("Lo llamaron al puesto a las", hora(v["llamado1"])))
-        else:
-            filas += [("Lo llaman al puesto cerca de las", hora(e["llamado"])),
-                      ("Rango probable", f"{hora(e['llamado_p10'])} a {hora(e['llamado_p90'])}")]
-        if curva:
-            filas.append(("Segunda toma de la curva", hora(v["llamado2"]) if pd.notna(v["llamado2"]) else
-                          ("cerca de las " + hora(e["llamado2"]) if e is not None else "")))
-        if pd.notna(fin):
-            filas.append(("Salió a las", hora(fin)))
-            decir = "Ya terminó su toma."
-        else:
-            filas.append(("Sale cerca de las", hora(e["salida"])))
-            if pd.isna(v["llamado1"]):
-                decir = (f"“Lo van a llamar en unos {max(1, round(e['llamado'] - t))} minutos; "
-                         f"debería estar listo cerca de las {hora(e['salida'])}.”")
-            elif curva and pd.notna(v["fin1"]) and pd.isna(v["llamado2"]):
-                decir = (f"“Su segunda toma es cerca de las {hora(e['llamado2'])}; "
-                         f"debería estar listo cerca de las {hora(e['salida'])}.”")
+def panel_totem(fecha, t):
+    st.markdown("#### 1. Tótem: llega un paciente")
+    st.caption("Saca su número. Todavía no se sabe a qué viene: eso se anota en la ventanilla.")
+    c1, c2 = st.columns(2)
+    for col, (texto, urg) in zip((c1, c2), [("Número con hora", False), ("Número de urgencia", True)]):
+        if col.button(texto, width="stretch", key=f"totem_{urg}"):
+            idv, msg = vivo.sacar_numero(fecha, t, urg)
+            if idv is not None:
+                st.session_state["ultimo_ticket"] = (fecha, msg)
+            avisar(msg); st.rerun()
+    ticket = st.session_state.get("ultimo_ticket")
+    if ticket and ticket[0] == fecha:
+        st.markdown(f"Último número entregado: **{ticket[1]}**")
+
+
+def panel_ventanilla(fecha, t, servicio, agenda, r, abiertas_v):
+    st.markdown("#### 2. Ventanilla")
+    cola = vivo.fila_ventanilla(r, t)
+    atendiendo = vivo.en_ventanilla(r)
+    sig = f"; sigue el número {int(cola['numero'].iloc[0])}" if len(cola) else ""
+    st.caption(f"{abiertas_v} {'abierta' if abiertas_v == 1 else 'abiertas'} · {len(atendiendo)} atendiendo · "
+               f"{len(cola)} en la fila{sig}.")
+    lleno = len(atendiendo) >= abiertas_v
+    if st.button("Llamar número", width="stretch", disabled=cola.empty or lleno,
+                 type="primary" if atendiendo.empty else "secondary",
+                 help="Todas las ventanillas están atendiendo: confirma a alguien primero" if lleno else None):
+        avisar(vivo.llamar_ventanilla(fecha, t, servicio)); st.rerun()
+    if atendiendo.empty:
+        return
+    nums = {int(x.numero): int(x.id_visita) for x in atendiendo.itertuples()}
+    elegido = next(iter(nums))
+    if len(nums) > 1:
+        elegido = st.segmented_control("En ventanilla", list(nums), default=elegido, key="vent_sel",
+                                       format_func=lambda n: f"N.º {n}") or elegido
+    idv = nums[elegido]
+    v = atendiendo[atendiendo["id_visita"] == idv].iloc[0]
+    orden = vivo.orden_del_paciente(fecha, idv)
+    with st.container(border=True):
+        st.markdown(f"**Número {elegido}** · sacó número {'de urgencia' if v['urgencia'] else 'con hora'} · "
+                    f"llamado a las {hora(v['llamado_v'])}")
+        st.caption("Se anota lo que dice la orden del paciente. En la demostración viene precargado con la orden "
+                   "del paciente virtual; se puede cambiar.")
+        tipo_p = st.segmented_control("Paciente", ["Con hora", "Urgencia"], key=f"vt_tipo_{idv}",
+                                      default="Urgencia" if orden["urgencia"] else "Con hora")
+        id_cita = grupo = tipo = programa = None
+        if tipo_p == "Urgencia":
+            tipo = st.pills("A qué viene", TIPOS, key=f"vt_ex_{idv}",
+                            default=orden["tipo"] if orden["urgencia"] else "Sangre")
+            grupo = st.pills("Edad", GRUPOS, key=f"vt_ed_{idv}", default=orden["grupo"])
+            programa = st.pills("Programa", PROGRAMAS, key=f"vt_pr_{idv}", default=orden["programa"])
+        elif tipo_p == "Con hora":
+            tomadas = set(r.loc[r["confirmacion"].notna(), "id_agenda"].dropna().astype(int))
+            pend = agenda[~agenda["id_agenda"].isin(tomadas)].copy()
+            pend["dist"] = (pend["hora_agendada"] - t).abs()
+            cerca = pend.sort_values("dist").head(25)
+            if orden["id_agenda"] is not None and orden["id_agenda"] not in set(cerca["id_agenda"]):
+                cerca = pd.concat([cerca, pend[pend["id_agenda"] == orden["id_agenda"]]])
+            cerca = cerca.sort_values("hora_agendada")
+            opciones = {int(f.id_agenda): f"{a_hora(f.hora_agendada)} · {f.tipo} · {f.grupo.split(' (')[0]} · {f.programa}"
+                        for f in cerca.itertuples()}
+            lista_ids = list(opciones)
+            pos = lista_ids.index(orden["id_agenda"]) if orden["id_agenda"] in opciones else 0
+            id_cita = st.selectbox("Cita", lista_ids, index=pos, format_func=opciones.get, key=f"vt_cita_{idv}") \
+                if opciones else None
+        acomp = st.segmented_control("Acompañantes que se ven (opcional)", ["0", "1", "2", "3"], key=f"vt_ac_{idv}",
+                                     help="Nunca se le pregunta al paciente. Si no se anota, el sistema lo estima.")
+        listo = (tipo_p == "Con hora" and id_cita is not None) or (tipo_p == "Urgencia" and all([tipo, grupo, programa]))
+        if st.button("Confirmar", type="primary", width="stretch", disabled=not listo, key=f"vt_ok_{idv}"):
+            msg = vivo.confirmar(fecha, t, idv, tipo_p == "Urgencia", id_cita, grupo, tipo, programa,
+                                 int(acomp) if acomp is not None else None, agenda)
+            if msg.startswith("Número") and "confirmado" in msg:
+                st.session_state["ultimo"] = idv
+                avisar(msg); st.rerun()
             else:
-                decir = "Está en el puesto ahora."
-        filas_html = "".join(f"<tr><td>{a}</td><td class='h'>{b}</td></tr>" for a, b in filas)
-        chips = (f"<span class='chip'>{html.escape(v['tipo'])}</span><span class='chip'>{html.escape(str(v['grupo']).split(' (')[0])}</span>"
-                 f"<span class='chip{' rojo' if v['programa'] in INMUNODEPRIMIDOS else ''}'>{html.escape(str(v['programa']))}</span>")
-        st.markdown(f"<div class='ticket'><div class='num'>Número {int(ultimo)}</div>{chips}<table>{filas_html}</table>"
-                    f"<div class='decir'><b>Qué decirle:</b> {decir}</div></div>", unsafe_allow_html=True)
+                st.error(msg)
 
 
-def panel_puestos(fecha, t, servicio, r, ep, abiertas_v, ahora):
+def tarjeta_paciente(r, pr, t):
+    ultimo = st.session_state.get("ultimo")
+    if ultimo is None or not len(r) or not (r["id_visita"] == ultimo).any():
+        return
+    v = r[r["id_visita"] == ultimo].iloc[0]
+    if pd.isna(v["confirmacion"]):
+        return
+    pp = pr.por_paciente.set_index("id")
+    clave = f"v{int(ultimo)}"
+    curva = v["tipo"] == "Curva de glucosa"
+    fin = v["fin2"] if curva else v["fin1"]
+    e = pp.loc[clave] if clave in pp.index else None
+    if pd.isna(fin) and e is None:
+        return
+    # lo que ya ocurrió se muestra con la hora del registro; lo que falta, con la estimación
+    filas = [("Confirmó en ventanilla a las", hora(v["confirmacion"]))]
+    if pd.notna(v["llamado1"]):
+        filas.append(("Lo llamaron al puesto a las", hora(v["llamado1"])))
+    else:
+        filas += [("Lo llaman al puesto cerca de las", hora(e["llamado"])),
+                  ("Rango probable", f"{hora(e['llamado_p10'])} a {hora(e['llamado_p90'])}")]
+    if curva:
+        filas.append(("Segunda toma de la curva", hora(v["llamado2"]) if pd.notna(v["llamado2"]) else
+                      ("cerca de las " + hora(e["llamado2"]) if e is not None else "")))
+    if pd.notna(fin):
+        filas.append(("Salió a las", hora(fin)))
+        decir = "Ya terminó su toma."
+    else:
+        filas.append(("Sale cerca de las", hora(e["salida"])))
+        if pd.isna(v["llamado1"]):
+            faltan = max(1, round(e["llamado"] - t))
+            decir = (f"“Lo van a llamar en {'1 minuto' if faltan == 1 else f'unos {faltan} minutos'}; "
+                     f"debería estar listo cerca de las {hora(e['salida'])}.”")
+        elif curva and pd.notna(v["fin1"]) and pd.isna(v["llamado2"]):
+            decir = (f"“Su segunda toma es cerca de las {hora(e['llamado2'])}; "
+                     f"debería estar listo cerca de las {hora(e['salida'])}.”")
+        else:
+            decir = "Está en el puesto ahora."
+    filas_html = "".join(f"<tr><td>{a}</td><td class='h'>{b}</td></tr>" for a, b in filas)
+    chips = (f"<span class='chip'>{html.escape(v['tipo'])}</span><span class='chip'>{html.escape(str(v['grupo']).split(' (')[0])}</span>"
+             f"<span class='chip{' rojo' if v['programa'] in INMUNODEPRIMIDOS else ''}'>{html.escape(str(v['programa']))}</span>")
+    st.markdown(f"<div class='ticket'><div class='num'>Número {int(v['numero'])}</div>{chips}<table>{filas_html}</table>"
+                f"<div class='decir'><b>Qué decirle:</b> {decir}</div></div>", unsafe_allow_html=True)
+
+
+def _lugar(k: int) -> str:
+    return "Siguiente" if k == 0 else f"{k + 1}.º"
+
+
+def panel_filas(r, pr, t):
+    pp = pr.por_paciente.set_index("id")
+
+    def est(df, col):
+        ids = "v" + df["id_visita"].astype(int).astype(str)
+        return [hora(pp.loc[i, col]) if i in pp.index else "" for i in ids]
+
+    c1, c2 = st.container(), st.container()
+    with c1:
+        st.markdown("**Esperan la ventanilla**")
+        cola = vivo.fila_ventanilla(r, t)
+        if cola.empty:
+            st.caption("Nadie esperando.")
+        else:
+            tabla(pd.DataFrame({
+                "Lugar": [_lugar(k) for k in range(len(cola))], "Número": cola["numero"].astype(int),
+                "Sacó número": np.where(cola["urgencia"], "Urgencia", "Con hora"),
+                "Llegó": cola["llegada"].map(hora), "Lleva": (t - cola["llegada"]).round(0).astype(int).astype(str) + " min",
+                "Lo llaman cerca de": est(cola, "ventanilla"),
+            }), height=min(420, 38 + 35 * len(cola)))
+        st.caption("Orden: urgencias primero; después, por orden de llegada. Aún no se sabe a qué viene cada uno.")
+    with c2:
+        st.markdown("**Esperan un puesto** (ya confirmados en ventanilla)")
+        cola = vivo.fila_puestos(r, t)
+        listos, curva = cola[cola["_p"] < 3], cola[cola["_p"] == 3]
+        if listos.empty:
+            st.caption("Nadie esperando un puesto.")
+        else:
+            vista = pd.DataFrame({
+                "Lugar": [_lugar(k) for k in range(len(listos))], "Número": listos["numero"].astype(int),
+                "Examen": np.where(listos["_etapa"] == 2, "Curva (2.ª toma)", listos["tipo"]),
+                "Edad": listos["grupo"].astype(str).str.split(" (", regex=False).str[0],
+                "Programa": listos["programa"],
+                "Prioridad": np.select([listos["_p"] == 0, listos["_p"] == 1], ["Urgencia", "Hora fija"], ""),
+                "Lleva": (t - listos["llegada"]).round(0).astype(int).astype(str) + " min",
+                "Lo llaman cerca de": [a if e == 1 else b for e, a, b in
+                                       zip(listos["_etapa"], est(listos, "llamado"), est(listos, "llamado2"))],
+                "Sale cerca de": est(listos, "salida"),
+            })
+            tabla(vista, estilo=_resaltar_programa, height=min(420, 38 + 35 * len(vista)))
+        if len(curva):
+            st.caption("Curva de glucosa entre las dos tomas: " + ", ".join(
+                f"n.º {int(x.numero)} (2.ª toma desde las {hora(x.fin1 + ESPERA_CURVA_MIN)})" for x in curva.itertuples()))
+        st.caption("Orden: urgencias; después, la segunda toma de la curva (tiene hora fija); después, por orden de "
+                   "confirmación. En rojo, Oncología o Trasplante (inmunodeprimidos).")
+
+
+def _resaltar_programa(sty):
+    def fila(row):
+        ri = row["Programa"] in INMUNODEPRIMIDOS
+        return [f"color: {ROJO}; font-weight: 600" if (ri and c == "Programa") else "" for c in row.index]
+    return sty.apply(fila, axis=1)
+
+
+def panel_puestos(fecha, t, servicio, ep):
     cols = st.columns(4) + st.columns(4)     # dos filas de cuatro tarjetas
-    with cols[0].container(border=True):
-        st.markdown(f"<div class='puesto'><div class='p'>Ventanillas</div>{abiertas_v} abiertas<br>"
-                    f"{ahora['por_ventanilla']} en la fila · {ahora['en_ventanilla']} atendiendo</div>", unsafe_allow_html=True)
-        if st.button("Llamar número", key="llv", width="stretch"):
-            st.toast(vivo.llamar_ventanilla(fecha, t, servicio)); st.rerun()
-        if st.button("Confirmar", key="conf", width="stretch"):
-            st.toast(vivo.confirmar(fecha, t)); st.rerun()
     for i, (_, f) in enumerate(ep.iterrows()):
-        col = cols[i + 1] if i + 1 < len(cols) else st.columns(1)[0]
+        col = cols[i] if i < len(cols) else st.columns(1)[0]
         with col.container(border=True):
             p = int(f["Puesto"])
             if f["Estado"] == "Atendiendo":
@@ -467,12 +593,12 @@ def panel_puestos(fecha, t, servicio, r, ep, abiertas_v, ahora):
                         f"<br>{txt}</div>", unsafe_allow_html=True)
             if f["Estado"] == "Atendiendo":
                 if st.button("Terminó", key=f"fin_{p}", width="stretch"):
-                    st.toast(vivo.terminar(fecha, t, p)); st.rerun()
+                    avisar(vivo.terminar(fecha, t, p)); st.rerun()
             elif f["Estado"] == "Libre":
                 if st.button("Llamar al siguiente", key=f"ll_{p}", width="stretch"):
-                    st.toast(vivo.llamar_puesto(fecha, t, servicio, p)); st.rerun()
+                    avisar(vivo.llamar_puesto(fecha, t, servicio, p)); st.rerun()
     st.caption("Cada evento es un clic y queda en el registro con su hora. \"Libre en\" es lo más probable según el examen y "
-               "lo que suele demorar esa funcionaria.")
+               "lo que suele demorar esa funcionaria. \"Llamar al siguiente\" llama al primero de la fila de los puestos.")
 
 
 def panel_pacientes(r, pr, t):
@@ -489,24 +615,22 @@ def panel_pacientes(r, pr, t):
     dentro = dentro.join(pp, on="id", rsuffix="_p")
     entre = dentro["llamado1"].notna()
     cuando = np.where(entre, dentro["llamado2_p"], dentro["llamado"])
+    sin_conf = dentro["confirmacion"].isna()
     vista = pd.DataFrame({
-        "Número": dentro["id_visita"].astype(int), "Llegó": dentro["llegada"].map(hora),
-        "Examen": dentro["tipo"], "Edad": dentro["grupo"].str.split(" (", regex=False).str[0],
-        "Programa": dentro["programa"], "Con hora": np.where(dentro["urgencia"], "Urgencia", hora_cita(dentro)),
+        "Número": dentro["numero"].astype(int), "Llegó": dentro["llegada"].map(hora),
+        "Examen": dentro["tipo"].where(~sin_conf, "Por confirmar"),
+        "Edad": dentro["grupo"].astype(str).str.split(" (", regex=False).str[0].where(~sin_conf, ""),
+        "Programa": dentro["programa"].where(~sin_conf, ""),
+        "Con hora": np.where(dentro["urgencia"], "Urgencia", hora_cita(dentro)),
         "Dónde está": [donde_esta(v) for _, v in dentro.iterrows()],
         "Lleva": (t - dentro["llegada"]).round(0).astype(int).astype(str) + " min",
         "Lo llaman cerca de": [("" if pd.notna(v["llamado1"]) and pd.isna(v["fin1"]) else hora(c))
                                for c, (_, v) in zip(cuando, dentro.iterrows())],
         "Sale cerca de": dentro["salida"].map(hora),
     }).sort_values("Número")
-
-    def resaltar(sty):
-        def fila(row):
-            ri = row["Programa"] in INMUNODEPRIMIDOS
-            return [f"color: {ROJO}; font-weight: 600" if (ri and c == "Programa") else "" for c in row.index]
-        return sty.apply(fila, axis=1)
-    tabla(vista, estilo=resaltar, height=min(420, 38 + 35 * len(vista)))
-    st.caption("En rojo, pacientes de Oncología o Trasplante (inmunodeprimidos).")
+    tabla(vista, estilo=_resaltar_programa, height=min(420, 38 + 35 * len(vista)))
+    st.caption("En rojo, pacientes de Oncología o Trasplante (inmunodeprimidos). \"Por confirmar\": aún no pasa por "
+               "ventanilla; sus horas son estimadas con lo más probable.")
 
 
 def hora_cita(df):
@@ -934,7 +1058,7 @@ def pagina_como():
 
     st.markdown("#### Cómo se alinea con el informe 2")
     tabla(pd.DataFrame([
-        ("OE1", "Registro de eventos", "Recepción: anotar llegada y un clic por evento, reglas de consistencia", "Recepción"),
+        ("OE1", "Registro de eventos", "Tótem, ventanilla y puestos: un clic por evento, reglas de consistencia", "Recepción"),
         ("OE2", "Simulador", "Hospital virtual con SimPy, escenario base calibrado a 8 minutos de espera", "Escenarios"),
         ("OE3", "Indicadores por franja", "Mapa de calor, personas frente a 14 sillas, espera por etapa y P90", "Plan del día"),
         ("OE4", "Escenarios y contraste de la hipótesis", "81 escenarios con 30 réplicas y sensibilidad", "Escenarios"),
@@ -949,7 +1073,7 @@ def pagina_como():
         st.markdown(f"**{t_}.** {d_}")
 
     st.markdown("#### Entradas y salidas")
-    fuentes = {"1. Llegadas": "Agenda y anotación de llegada", "2. Despacho": "Clics de ventanilla y puestos, turno del día",
+    fuentes = {"1. Llegadas": "Agenda, número del tótem y confirmación en ventanilla", "2. Despacho": "Clics de ventanilla y puestos, turno del día",
                "3. Ocupación física": "Registro, acompañantes anotados, toques y, opcional, conteos o un sensor"}
     for nombre, clase in [("1. Llegadas", ModeloLlegadas), ("2. Despacho", ModeloDespacho), ("3. Ocupación física", ModeloOcupacion)]:
         with st.container(border=True):

@@ -128,9 +128,10 @@ def avisos(dot, pr, pr_plan, registro: pd.DataFrame, t: float, personas_ahora: f
     # 5. pacientes que no deberían seguir esperando
     if len(registro):
         esperan = registro[registro["llamado1"].isna() & (registro["llegada"] <= t)]
+        num = esperan["numero"] if "numero" in esperan else esperan["id_visita"]
         inmuno = esperan[esperan["programa"].isin(INMUNODEPRIMIDOS)]
         if len(inmuno) and personas_ahora >= SILLAS - 1:
-            nums = ", ".join(str(int(x)) for x in inmuno["id_visita"].head(6))
+            nums = ", ".join(str(int(x)) for x in num[inmuno.index].head(6))
             n = len(inmuno)
             out.append(Aviso(
                 "ahora", f"{n} {_plural(n, 'paciente', 'pacientes')} de Oncología o Trasplante "
@@ -140,9 +141,9 @@ def avisos(dot, pr, pr_plan, registro: pd.DataFrame, t: float, personas_ahora: f
         if len(largo):
             peor = largo.sort_values("llegada").iloc[0]
             n = len(largo)
-            ayuno = (largo["tipo"] != "Sangre").sum()
+            ayuno = largo["tipo"].isin(["Sangre en ayuno", "Curva de glucosa"]).sum()
             out.append(Aviso(
-                "pronto", f"El número {int(peor['id_visita'])} lleva {minutos(t - peor['llegada'])} esperando",
+                "pronto", f"El número {int(num[peor.name])} lleva {minutos(t - peor['llegada'])} esperando",
                 f"{n} {_plural(n, 'paciente lleva', 'pacientes llevan')} más de "
                 f"{minutos(espera_ventanilla + espera_puesto + 10)} en la sala"
                 + (f", {ayuno} en ayuno: revisar que no se les venza el ayuno." if ayuno else ".")))

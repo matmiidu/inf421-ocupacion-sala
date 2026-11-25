@@ -2,11 +2,20 @@
 
 Eventos de cada visita, cada uno un clic (OE1):
 
-  Anotar llegada      -> recepción anota quién llega y a qué viene (examen, edad, programa)
-  Llamar a ventanilla -> se llama el número
-  Confirmar           -> se confirma la cita
-  Llamar al puesto    -> la funcionaria llama al siguiente (queda el puesto y quién atiende)
+  Sacar número        -> el paciente saca su número en el tótem (con hora o urgencia)
+  Llamar número       -> la ventanilla llama al siguiente de la fila
+  Confirmar           -> la ventanilla anota a qué viene (cita o examen, edad, programa) y lo
+                         deja en la fila de los puestos
+  Llamar al siguiente -> la funcionaria de un puesto libre llama al siguiente
   Terminó             -> la funcionaria cierra la toma
+
+Antes de la ventanilla nadie sabe a qué viene el paciente: el registro solo tiene su número,
+la hora de llegada y si es urgencia. El examen, la edad y el programa aparecen al confirmar.
+
+Prioridades (las mismas en el panel y en el motor de colas):
+  ventanilla: urgencias primero; después, por orden de llegada.
+  puestos:    urgencias; después la segunda toma de la curva de glucosa (tiene hora fija);
+              después, por orden de confirmación en ventanilla.
 
 En la demostración, además, el resto de los pacientes son virtuales: al avanzar el reloj, el
 hospital virtual sigue desde lo que está anotado en el registro, con sus tiempos verdaderos y
@@ -19,13 +28,12 @@ import numpy as np
 import pandas as pd
 
 from . import db
-from .config import DURACION_FRANJA, ESPERA_CURVA_MIN, HORIZONTE_MIN, N_FRANJAS, Mundo, Servicio
+from .config import (DURACION_FRANJA, ESPERA_CURVA_MIN, GRUPOS, HORIZONTE_MIN, N_FRANJAS, PROGRAMAS, Mundo,
+                     Servicio)
 from .des import Pacientes, simular
 from .indicadores import personas_por_minuto
 from .mundo import lognormal, nivel_de
-from .registro import es_valido
 
-ID_MANUAL = 10_000
 COLUMNAS = ["fecha", "id_visita", "id_agenda", "hora_agendada", "grupo", "tipo", "programa", "urgencia",
             "llegada", "llamado_v", "confirmacion", "llamado1", "fin1", "llamado2", "fin2", "puesto1", "puesto2",
             "func1", "func2", "acompanantes", "fuente"]
@@ -55,10 +63,20 @@ def registro(fecha: str) -> pd.DataFrame:
         for c in ["fecha", "grupo", "tipo", "programa", "func1", "func2", "fuente"]:
             vacio[c] = vacio[c].astype(object)
         vacio["urgencia"] = vacio["urgencia"].astype(bool)
-        return vacio
+        return numerar(vacio)
     r["urgencia"] = r["urgencia"].astype(bool)
-    for c in ["func1", "func2"]:
+    for c in ["func1", "func2", "grupo", "tipo", "programa"]:
         r[c] = r[c].astype(object).where(r[c].notna(), None)
+    return numerar(r)
+
+
+def numerar(r: pd.DataFrame) -> pd.DataFrame:
+    """El número del tótem: correlativo por orden de llegada (1, 2, 3...)."""
+    r = r.copy()
+    r["numero"] = 0
+    if len(r):
+        orden = r.sort_values(["llegada", "id_visita"], kind="stable").index
+        r.loc[orden, "numero"] = np.arange(1, len(r) + 1)
     return r
 
 
@@ -149,6 +167,9 @@ def avanzar(fecha: str, hasta: float) -> None:
         for c in TIEMPOS:
             val = getattr(rec, c)[j]
             fila[c] = val if not np.isnan(val) and val <= hasta else np.nan
+        if np.isnan(fila["confirmacion"]):
+            # todavía no pasa por ventanilla: solo se sabe su número, su llegada y si es urgencia
+            fila.update({"id_agenda": np.nan, "hora_agendada": np.nan, "grupo": None, "tipo": None, "programa": None})
         for e in (1, 2):
             p = getattr(rec, f"puesto{e}")[j]
             ok = not np.isnan(fila[f"llamado{e}"]) and not np.isnan(p)
@@ -187,58 +208,61 @@ def personas_verdaderas(fecha: str, r: pd.DataFrame) -> np.ndarray:
 
 
 # ------------------------------------------------------------------ acciones del personal
-def anotar_llegada(fecha: str, t: float, agenda: pd.DataFrame, id_agenda: int | None, grupo: str, tipo: str,
-                   programa: str, acompanantes: int | None) -> tuple[int | None, list[str]]:
-    """Recepción anota a quien llega. Devuelve el número de la visita o los problemas."""
+def _tomas(rng: np.random.Generator, tipo: str) -> tuple[float, float]:
+    m = Mundo()
+    b1 = float(lognormal(rng, *m.box[tipo], 1)[0])
+    b2 = float(lognormal(rng, *m.box[tipo], 1)[0]) if tipo == "Curva de glucosa" else 0.0
+    return b1, b2
+
+
+def sacar_numero(fecha: str, t: float, urgencia: bool) -> tuple[int | None, str]:
+    """El paciente saca su número en el tótem. Solo queda la hora y si es urgencia.
+
+    Demostración: si es con hora, el paciente virtual con la cita más cercana a esta hora es
+    el que llega ahora (la demanda del día no cambia). Si es urgencia, llega una más.
+    """
     r = registro(fecha)
     v = _verdad(fecha)
-    if id_agenda is not None:
-        cita = agenda[agenda["id_agenda"] == id_agenda].iloc[0]
-        grupo, tipo, programa = cita["grupo"], cita["tipo"], cita["programa"]
-        hora_cita, urg = float(cita["hora_agendada"]), False
-    else:
-        hora_cita, urg = np.nan, True
-    fila = {"llegada": t, "acompanantes": acompanantes if acompanantes is not None else np.nan}
-    problemas = es_valido(fila)
-    if id_agenda is not None and len(r) and (r["id_agenda"] == id_agenda).any():
-        problemas.append("Esa cita ya está anotada")
-    if problemas:
-        return None, problemas
-    m = Mundo()
     rng = np.random.default_rng(int(t * 1000) + len(v))
-    suya = v[v["id_agenda"] == id_agenda] if id_agenda is not None else v.iloc[0:0]
-    if len(suya):
-        # el paciente virtual de esa cita es el que llegó: conserva sus tiempos verdaderos
-        idv = int(suya["id_visita"].iloc[0])
-        v.loc[v["id_visita"] == idv, "llegada"] = t
-        if acompanantes is not None:
-            v.loc[v["id_visita"] == idv, "acomp"] = float(acompanantes)
-            v.loc[v["id_visita"] == idv, "anota"] = True
+    if not urgencia:
+        cand = v[v["id_agenda"].notna() & (v["llegada"] > t)]
+        if cand.empty:
+            return None, "No quedan pacientes con hora por llegar"
+        j = (cand["hora_agendada"] - t).abs().idxmin()
+        idv = int(v.loc[j, "id_visita"])
+        v.loc[j, "llegada"] = t
     else:
+        m = Mundo()
         usados = r["id_visita"].dropna().astype(int).tolist() + v["id_visita"].astype(int).tolist()
-        idv = max([ID_MANUAL - 1] + usados) + 1
-        nuevo = {"fecha": fecha, "id_visita": idv, "id_agenda": float(id_agenda) if id_agenda is not None else np.nan,
-                 "hora_agendada": hora_cita, "grupo": grupo, "tipo": tipo, "programa": programa, "urgencia": urg,
-                 "llegada": t, "t_ventanilla": float(lognormal(rng, *m.ventanilla, 1)[0]),
-                 "box1": float(lognormal(rng, *m.box[tipo], 1)[0]),
-                 "box2": float(lognormal(rng, *m.box[tipo], 1)[0]) if tipo == "Curva de glucosa" else 0.0,
-                 "acomp": float(acompanantes if acompanantes is not None else rng.poisson(m.acompanantes[(grupo, tipo)])),
-                 "anota": acompanantes is not None}
+        idv = max(usados, default=0) + 1
+        b1, b2 = _tomas(rng, "Sangre")
+        grupo = GRUPOS[rng.choice(3, p=(0.05, 0.5, 0.45))]
+        nuevo = {"fecha": fecha, "id_visita": idv, "id_agenda": np.nan, "hora_agendada": np.nan, "grupo": grupo,
+                 "tipo": "Sangre", "programa": PROGRAMAS[rng.choice(3, p=m.mezcla_programas_urgencia)],
+                 "urgencia": True, "llegada": t, "t_ventanilla": float(lognormal(rng, *m.ventanilla, 1)[0]),
+                 "box1": b1, "box2": b2, "acomp": float(rng.poisson(m.acompanantes[(grupo, "Sangre")])),
+                 "anota": False}
         v = pd.concat([v, pd.DataFrame([nuevo])], ignore_index=True)
     db.ejecutar("DELETE FROM verdad_pacientes WHERE fecha = ?", (fecha,))
     db.escribir(v, "verdad_pacientes")
     fila_r = {c: np.nan for c in COLUMNAS}
-    fila_r.update(fecha=fecha, id_visita=idv, id_agenda=float(id_agenda) if id_agenda is not None else np.nan,
-                  hora_agendada=hora_cita, grupo=grupo, tipo=tipo, programa=programa, urgencia=urg, llegada=t,
-                  acompanantes=fila["acompanantes"], fuente="manual", func1=None, func2=None)
-    _guardar(fecha, pd.concat([r, pd.DataFrame([fila_r])], ignore_index=True))
-    return idv, []
+    fila_r.update(fecha=fecha, id_visita=idv, urgencia=bool(urgencia), llegada=t, fuente="manual",
+                  grupo=None, tipo=None, programa=None, func1=None, func2=None)
+    _guardar(fecha, pd.concat([r[COLUMNAS], pd.DataFrame([fila_r])], ignore_index=True))
+    num = int(registro(fecha).set_index("id_visita").loc[idv, "numero"])
+    return idv, f"Número {num} ({'urgencia' if urgencia else 'con hora'})"
+
+
+def orden_del_paciente(fecha: str, id_visita: int) -> dict:
+    """Demostración: lo que dice la orden que trae el paciente virtual (para precargar la ventanilla)."""
+    v = _verdad(fecha).set_index("id_visita").loc[id_visita]
+    return {"urgencia": bool(v["urgencia"]), "id_agenda": None if pd.isna(v["id_agenda"]) else int(v["id_agenda"]),
+            "grupo": v["grupo"], "tipo": v["tipo"], "programa": v["programa"]}
 
 
 def _manual(r: pd.DataFrame, i, cambios: dict) -> None:
     for c, val in cambios.items():
         r.loc[i, c] = val
-    r.loc[i, "fuente"] = "manual"
 
 
 def ventanillas_abiertas(servicio: Servicio, t: float) -> int:
@@ -249,29 +273,100 @@ def puestos_abiertos(servicio: Servicio, t: float) -> int:
     return servicio.puestos_por_franja()[min(int(t // DURACION_FRANJA), N_FRANJAS - 1)]
 
 
+# ------------------------------------------------------------------ filas y prioridades
+def fila_ventanilla(r: pd.DataFrame, t: float) -> pd.DataFrame:
+    """Quienes esperan que los llamen a ventanilla, en el orden en que serán llamados."""
+    f = r[(r["llegada"] <= t) & r["llamado_v"].isna()]
+    return f.sort_values(["urgencia", "llegada"], ascending=[False, True])
+
+
+def en_ventanilla(r: pd.DataFrame) -> pd.DataFrame:
+    return r[r["llamado_v"].notna() & r["confirmacion"].isna()].sort_values("llamado_v")
+
+
+def fila_puestos(r: pd.DataFrame, t: float) -> pd.DataFrame:
+    """Quienes esperan un puesto, en el orden en que serán llamados. Incluye a la curva de
+    glucosa entre las dos tomas (_p = 3 mientras no se cumplen las dos horas)."""
+    curva = r["tipo"] == "Curva de glucosa"
+    primera = r[r["confirmacion"].notna() & r["llamado1"].isna()].assign(
+        _etapa=1, _p=lambda d: np.where(d["urgencia"], 0, 2), _o=lambda d: d["confirmacion"])
+    entre = r[curva & r["fin1"].notna() & r["llamado2"].isna()]
+    segunda = entre.assign(_etapa=2, _p=lambda d: np.where(d["fin1"] + ESPERA_CURVA_MIN <= t, 1, 3),
+                           _o=lambda d: d["fin1"])
+    return pd.concat([primera, segunda]).sort_values(["_p", "_o"])
+
+
 def llamar_ventanilla(fecha: str, t: float, servicio: Servicio) -> str:
     r = registro(fecha)
-    atendiendo = int((r["llamado_v"].notna() & r["confirmacion"].isna()).sum())
-    esperan = r[r["llamado_v"].isna() & (r["llegada"] <= t)]
+    esperan = fila_ventanilla(r, t)
     if esperan.empty:
         return "No hay nadie esperando la ventanilla"
-    if atendiendo >= ventanillas_abiertas(servicio, t):
-        return "Todas las ventanillas están atendiendo"
-    i = esperan.sort_values(["urgencia", "llegada"], ascending=[False, True]).index[0]
+    if len(en_ventanilla(r)) >= ventanillas_abiertas(servicio, t):
+        return "Todas las ventanillas están atendiendo: confirma a alguien primero"
+    i = esperan.index[0]
     _manual(r, i, {"llamado_v": t})
     _guardar(fecha, r)
-    return f"Número {int(r.loc[i, 'id_visita'])} llamado a ventanilla"
+    return f"Número {int(r.loc[i, 'numero'])} a ventanilla"
 
 
-def confirmar(fecha: str, t: float) -> str:
+def confirmar(fecha: str, t: float, id_visita: int, urgencia: bool, id_agenda: int | None, grupo: str | None,
+              tipo: str | None, programa: str | None, acompanantes: int | None, agenda: pd.DataFrame) -> str:
+    """La ventanilla anota a qué viene el paciente y lo deja en la fila de los puestos."""
     r = registro(fecha)
-    en_v = r[r["llamado_v"].notna() & r["confirmacion"].isna()]
-    if en_v.empty:
-        return "No hay nadie en ventanilla"
-    i = en_v.sort_values("llamado_v").index[0]
-    _manual(r, i, {"confirmacion": t})
+    v = _verdad(fecha)
+    sel = r.index[r["id_visita"] == id_visita]
+    if not len(sel):
+        return "Ese número no está en el registro"
+    i = sel[0]
+    if pd.isna(r.loc[i, "llamado_v"]) or pd.notna(r.loc[i, "confirmacion"]):
+        return f"El número {int(r.loc[i, 'numero'])} no está en ventanilla"
+    cita = None
+    if not urgencia:
+        if id_agenda is None:
+            return "Falta elegir la cita"
+        otro_r = r[(r["id_agenda"] == id_agenda) & (r["id_visita"] != id_visita)]
+        if len(otro_r):
+            return f"Esa cita ya se confirmó con el número {int(otro_r['numero'].iloc[0])}"
+        cita = agenda[agenda["id_agenda"] == id_agenda].iloc[0]
+        grupo, tipo, programa = cita["grupo"], cita["tipo"], cita["programa"]
+    elif not all([grupo, tipo, programa]):
+        return "Falta el examen, la edad o el programa"
+    rng = np.random.default_rng(int(t * 1000) + int(id_visita))
+    j = v.index[v["id_visita"] == id_visita][0]
+    tipo_antes = v.loc[j, "tipo"]
+    # Demostración: si la ventanilla anota otra cita, el paciente virtual pasa a ser el de esa cita.
+    if cita is not None and v.loc[j, "id_agenda"] != id_agenda:
+        otro = v.index[(v["id_agenda"] == id_agenda) & (v["id_visita"] != id_visita)]
+        if len(otro):
+            k = otro[0]
+            if pd.notna(v.loc[j, "id_agenda"]):
+                cols = ["id_agenda", "hora_agendada", "grupo", "tipo", "programa"]
+                v.loc[[j, k], cols] = v.loc[[k, j], cols].to_numpy()
+                if v.loc[k, "tipo"] != v.loc[j, "tipo"]:
+                    v.loc[k, ["box1", "box2"]] = _tomas(rng, v.loc[k, "tipo"])
+            elif v.loc[k, "llegada"] > t:
+                v = v.drop(k)        # esa cita ya no llega por su cuenta: es este paciente
+            else:
+                return "Esa cita es de otro paciente que ya está en la sala"
+    if cita is not None:
+        v.loc[j, ["id_agenda", "hora_agendada"]] = [float(id_agenda), float(cita["hora_agendada"])]
+    else:
+        v.loc[j, ["id_agenda", "hora_agendada"]] = [np.nan, np.nan]
+    v.loc[j, ["grupo", "tipo", "programa"]] = [grupo, tipo, programa]
+    v.loc[j, "urgencia"] = bool(urgencia)
+    if tipo != tipo_antes:
+        v.loc[j, ["box1", "box2"]] = _tomas(rng, tipo)
+    if acompanantes is not None:
+        v.loc[j, ["acomp", "anota"]] = [float(acompanantes), True]
+    db.ejecutar("DELETE FROM verdad_pacientes WHERE fecha = ?", (fecha,))
+    db.escribir(v, "verdad_pacientes")
+    _manual(r, i, {"confirmacion": t, "urgencia": bool(urgencia),
+                   "id_agenda": float(id_agenda) if cita is not None else np.nan,
+                   "hora_agendada": float(cita["hora_agendada"]) if cita is not None else np.nan,
+                   "grupo": grupo, "tipo": tipo, "programa": programa,
+                   "acompanantes": float(acompanantes) if acompanantes is not None else np.nan})
     _guardar(fecha, r)
-    return f"Número {int(r.loc[i, 'id_visita'])} confirmado"
+    return f"Número {int(r.loc[i, 'numero'])} confirmado: pasa a la fila de los puestos"
 
 
 def puestos_ocupados(r: pd.DataFrame) -> dict:
@@ -285,12 +380,8 @@ def puestos_ocupados(r: pd.DataFrame) -> dict:
 
 def llamar_puesto(fecha: str, t: float, servicio: Servicio, puesto: int) -> str:
     r = registro(fecha)
-    curva = r["tipo"] == "Curva de glucosa"
-    primera = r[r["confirmacion"].notna() & r["llamado1"].isna()].assign(
-        _etapa=1, _p=lambda d: np.where(d["urgencia"], 0, 2), _o=lambda d: d["confirmacion"])
-    segunda = r[curva & r["fin1"].notna() & r["llamado2"].isna() & (r["fin1"] + ESPERA_CURVA_MIN <= t)].assign(
-        _etapa=2, _p=1, _o=lambda d: d["fin1"])
-    cola = pd.concat([primera, segunda]).sort_values(["_p", "_o"])
+    cola = fila_puestos(r, t)
+    cola = cola[cola["_p"] < 3]          # la curva que aún no cumple las dos horas no se llama
     if cola.empty:
         return "No hay nadie esperando el puesto"
     if puesto in puestos_ocupados(r):
@@ -298,7 +389,7 @@ def llamar_puesto(fecha: str, t: float, servicio: Servicio, puesto: int) -> str:
     i, etapa = cola.index[0], int(cola.iloc[0]["_etapa"])
     _manual(r, i, {f"llamado{etapa}": t, f"puesto{etapa}": puesto, f"func{etapa}": servicio.funcionarias[puesto - 1]})
     _guardar(fecha, r)
-    return f"Número {int(r.loc[i, 'id_visita'])} al puesto {puesto}"
+    return f"Número {int(r.loc[i, 'numero'])} al puesto {puesto}"
 
 
 def terminar(fecha: str, t: float, puesto: int) -> str:
