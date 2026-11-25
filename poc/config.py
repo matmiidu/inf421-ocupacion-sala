@@ -32,6 +32,16 @@ PUESTOS_MAX = 7              # DECLARADO
 GRUPOS = ["Niño (0-14)", "Adulto (15-64)", "Adulto mayor (65+)"]
 TIPOS = ["Sangre", "Sangre en ayuno", "Curva de glucosa"]
 NIVELES = ["normal", "llena", "colapsada"]   # marcas del personal
+# Programa de origen (informe 2, sección 2.3). Oncología y Trasplante son inmunodeprimidos:
+# no conviene que esperen en una sala llena.
+PROGRAMAS = ["Oncología", "Trasplante", "Lista de espera"]
+INMUNODEPRIMIDOS = {"Oncología", "Trasplante"}
+
+# Metas que usa el panel para recomendar (se pueden cambiar en el panel).
+ESPERA_ACEPTABLE = 15        # minutos hasta el puesto que no debería superar 9 de cada 10 pacientes
+ESPERA_VENTANILLA_ACEPTABLE = 8
+SATURACION_PUESTOS = 0.85    # marco metodológico: sobre 85 % de uso los puestos están saturados
+CAPACIDAD_OCIOSA = 0.50      # bajo 50 % de uso hay capacidad ociosa
 
 # Restricción clínica para correr citas: los exámenes en ayuno no pueden pasar a la tarde
 # (DECLARADO: ayuno máximo de 12 horas). La curva requiere dos tomas separadas por 2 horas.
@@ -60,12 +70,25 @@ class Servicio:
     puestos_tarde: int = 5           # supuesto del informe 2 (baja la dotación desde las 10:00)
     cambio_dotacion_min: int = 120
     n_ventanillas: int = 2           # supuesto del informe 2
-    # Tecnólogo médico (TM) asignado a cada puesto, del 1 al 7. Lo conoce la jefatura por el turno.
-    tecnologos: tuple = ("TM-01", "TM-02", "TM-03", "TM-04", "TM-05", "TM-06", "TM-07")
+    # Funcionaria TENS (Técnico en Enfermería de Nivel Superior) en cada puesto, del 1 al 7.
+    # Lo conoce la jefatura por el turno.
+    funcionarias: tuple = ("TENS-01", "TENS-02", "TENS-03", "TENS-04", "TENS-05", "TENS-06", "TENS-07")
+
+    # Plan por franja (17 valores) cuando la jefatura cambia la dotación durante el día, por
+    # ejemplo al seguir una recomendación del panel. Si es None se usa la regla mañana/tarde.
+    plan_puestos: tuple | None = None
+    plan_ventanillas: tuple | None = None
 
     def puestos_por_franja(self) -> list[int]:
+        if self.plan_puestos is not None:
+            return list(self.plan_puestos)
         return [self.puestos_manana if k * DURACION_FRANJA < self.cambio_dotacion_min
                 else self.puestos_tarde for k in range(N_FRANJAS)]
+
+    def ventanillas_por_franja(self) -> list[int]:
+        if self.plan_ventanillas is not None:
+            return list(self.plan_ventanillas)
+        return [self.n_ventanillas] * N_FRANJAS
 
 
 @dataclass
@@ -107,14 +130,19 @@ class Mundo:
     adelanto_tipo: dict = field(default_factory=lambda: {
         "Sangre": 0.0, "Sangre en ayuno": -6.0, "Curva de glucosa": -3.0})
     mezcla_grupos: tuple = (0.10, 0.55, 0.35)
+    mezcla_programas: tuple = (0.35, 0.15, 0.50)
+    # Las urgencias son de Oncología y Trasplante (marco metodológico, etapa 2).
+    mezcla_programas_urgencia: tuple = (0.65, 0.35, 0.0)
     mezcla_tipos: tuple = (0.55, 0.35, 0.10)
     box: dict = field(default_factory=lambda: {
         "Sangre": (7.0, 1.5), "Sangre en ayuno": (8.0, 1.8), "Curva de glucosa": (5.5, 1.0)})
-    # Velocidad de cada tecnólogo: 1 = promedio, 1,2 = se demora 20% más.
-    velocidad_tm: dict = field(default_factory=lambda: {
-        "TM-01": 0.85, "TM-02": 0.90, "TM-03": 0.95, "TM-04": 1.00, "TM-05": 1.00,
-        "TM-06": 1.05, "TM-07": 1.10, "TM-08": 1.15, "TM-09": 1.20, "TM-10": 1.30})
-    ventanilla: tuple = (2.0, 0.7)
+    # Velocidad de cada funcionaria: 1 = promedio, 1,2 = se demora 20% más.
+    velocidad_func: dict = field(default_factory=lambda: {
+        "TENS-01": 0.85, "TENS-02": 0.90, "TENS-03": 0.95, "TENS-04": 1.00, "TENS-05": 1.00,
+        "TENS-06": 1.05, "TENS-07": 1.10, "TENS-08": 1.15, "TENS-09": 1.20, "TENS-10": 1.30})
+    # Recepción es la etapa más lenta (declarado). Valor inventado para la demostración: la sala
+    # colapsa en el peak casi todos los días, como describe el problema del informe.
+    ventanilla: tuple = (2.75, 0.9)
     # Acompañantes medios por grupo y tipo: quien se saca sangre en ayuno o se hace la curva
     # suele venir acompañado (mareo); los niños siempre vienen con alguien.
     acompanantes: dict = field(default_factory=lambda: {
@@ -128,9 +156,11 @@ class Mundo:
     umbral_colapso: float = 27.0     # el personal siente la sala colapsada sobre ~27 personas
     ruido_marca: float = 1.5         # cuánto se equivoca el personal al juzgar la sala
     # Pacientes agendados por hora (8:00, 9:00, ..., 15:00): peak de 8:00 a 10:00 (DECLARADO).
-    agenda_por_hora: tuple = (48, 44, 28, 20, 14, 12, 12, 10)
+    agenda_por_hora: tuple = (44, 40, 28, 20, 14, 12, 12, 10)
     prob_falta_personal: float = 0.15   # días con un puesto menos en la mañana
     conteos_por_dia: int = 2            # conteos rápidos opcionales (o lecturas de un sensor)
+    # Recepción anota los acompañantes solo cuando alcanza a verlos; el resto lo estima el modelo.
+    prob_anota_acompanantes: float = 0.3
 
 
 CATEGORIAS = [(g, t) for g in GRUPOS for t in TIPOS]
@@ -143,13 +173,14 @@ FICHA = [
     ("Jornada", "8:00 a 16:30", "Declarado", "Fijo"),
     ("Puestos desde las 10:00", "5", "Supuesto del informe 2", "Lo fija la jefatura en el turno de cada día"),
     ("Ventanillas", "2", "Supuesto del informe 2", "Lo fija la jefatura en el turno de cada día"),
-    ("Tecnólogo en cada puesto", "Según el turno", "Turno del día", "Lo fija la jefatura en el turno de cada día"),
+    ("Funcionaria en cada puesto", "Según el turno", "Turno del día", "Lo fija la jefatura en el turno de cada día"),
     ("Agendados que llegan", "85 %", "Supuesto", "Citas de la agenda contra llegadas del tótem, por edad y examen"),
     ("Minutos de anticipación", "5 (±8)", "Supuesto", "Llegada del tótem menos hora de la cita, por edad y examen"),
     ("Urgencias por hora", "2", "Supuesto", "Urgencias registradas en cada franja"),
     ("Minutos en el puesto", "7,5 (±1,5)", "Declarado (5 a 10 min)", "Llamado y término de cada toma, por examen"),
-    ("Velocidad de cada tecnólogo", "Igual para todos", "Supuesto", "Tiempos de cada toma según quién la hizo"),
+    ("Velocidad de cada funcionaria", "Igual para todos", "Supuesto", "Tiempos de cada toma según quién la hizo"),
     ("Minutos en ventanilla", "3 (±1)", "Supuesto del informe 2", "Llamado del número a ventanilla y confirmación"),
-    ("Acompañantes por paciente", "0,5 (1 los niños)", "Supuesto del informe 2", "Marcas de sala llena y conteos opcionales"),
+    ("Acompañantes por paciente", "0,5 (1 los niños)", "Supuesto del informe 2",
+     "Los que anota recepción cuando los ve, marcas de sala llena y conteos opcionales"),
     ("Umbral de colapso", "21 personas", "Supuesto (14 sentados y 7 de pie)", "Marcas de sala colapsada del personal"),
 ]

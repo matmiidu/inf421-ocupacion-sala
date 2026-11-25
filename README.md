@@ -1,32 +1,19 @@
-# Prueba de concepto: tiempos de atención en la sala de toma de muestras
+# Prueba de concepto: panel de la sala de toma de muestras
 
-Módulo Integrador de Licenciatura INF-421. Estima los tiempos de cada paciente, agendado o de urgencia: a qué
-hora lo llamarán y cuánto esperará. Le dice al personal cuándo se libera cada puesto y cuántos pacientes alcanza a
-atender en 30 o 60 minutos. Además pronostica cuánta gente habrá en la sala de espera y avisa antes de que colapse.
-También compara qué recurso conviene usar: abrir otra ventanilla, habilitar un puesto o correr citas.
+Módulo Integrador de Licenciatura INF-421.
 
-No hay datos reales del laboratorio. Por eso el modelo **parte con supuestos** (lo declarado por el servicio y lo
-supuesto en el informe 2) y **se calibra solo** con cada día que se registra. Todos los pacientes de la prueba
-son virtuales.
+Es un panel para el personal. Recepción anota a cada persona que llega y a qué viene. Con eso, el sistema le dice
+a qué hora lo van a llamar y a qué hora saldrá. También avisa en palabras qué hacer, por ejemplo: "hará falta 1
+persona más en recepción desde las 8:30 y hasta las 9:30" o "entre las 11:00 y las 12:30 bastan 4 puestos". Cada
+aviso explica qué significa cada número.
 
-## De dónde salen las ideas
+No hay datos reales del laboratorio. Los pacientes son virtuales y el modelo parte con supuestos que va
+corrigiendo con cada día registrado.
 
-De la retroalimentación del profesor (transcripciones en la carpeta `unidad 3`):
+## Herramientas
 
-| Lo que dijo | Dónde está |
-|---|---|
-| Definir de forma tajante entradas y salidas (28-10) | Página "Supuestos, entradas y salidas" y cada submodelo en `poc/submodelos.py` |
-| Separar el modelo en submodelos: despacho, ocupación física y llegadas (28-10) | Los tres submodelos |
-| Despacho según tipo de examen, personal del turno y tiempo de cada especialista (28-10) | Submodelo 2: minutos por examen y velocidad de cada tecnólogo |
-| Acompañantes según tipo de examen y edad, sin preguntarle al paciente (28-10) | Submodelo 3 |
-| Cuántos agendados llegan y a qué hora, porque unos llegan antes (28-10) | Submodelo 1 |
-| Usar datos físicos medibles: sillas, cantidad crítica que percibe el personal (28-10) | "Sala llena" = 14 sillas; "colapsada" = umbral que se calibra |
-| La cañería: flujo de entrada, bloqueo, estanque (28-10) | `poc/des.py` y `poc/pronostico.py` |
-| Correr horas para reaccionar antes del colapso (28-10) | `poc/recomendacion.py` |
-| Comprobar la hipótesis modelando cada elemento (28-10) | Validación por submodelo |
-| Modelo estadístico que se reentrena con lo que marca el personal (18-11) | Calibración con el toque "normal / llena / colapsada" |
-| Sensores de ocupación volumétrica si hay recursos (18-11) | Entrada opcional "conteos o sensor" |
-| Prueba de concepto para la exposición final (18-11) | Este panel |
+Son las comprometidas en el marco metodológico (Tabla 6): Python, SimPy (simulación de eventos discretos), SQLite,
+pandas y NumPy, Streamlit con Plotly, SciPy, pytest y Git.
 
 ## Cómo se usa
 
@@ -34,72 +21,53 @@ Requiere Python 3.11 o superior.
 
 ```bash
 pip install -r requirements.txt
-python -m poc.preparar        # crea datos/poc.db, valida y calcula la calibración (unos 3 minutos)
-streamlit run app.py          # abre la web en http://localhost:8501
-python -m pytest              # pruebas automatizadas (16)
+python -m poc.preparar        # crea datos/poc.db y precalcula escenarios, verificación y validación (unos 4 minutos)
+streamlit run app.py          # abre el panel en http://localhost:8501
+python -m pytest              # 26 pruebas automatizadas
 ```
 
-## Estructura
+## Páginas
 
-| Archivo | Qué hace |
-|---|---|
-| `poc/config.py` | Valores declarados, supuestos iniciales con su peso, verdad del hospital virtual y ficha de cada parámetro |
-| `poc/des.py` | Motor de colas: ventanilla y puestos, velocidad de cada tecnólogo, curva de glucosa que vuelve a las 2 horas |
-| `poc/mundo.py` | Hospital virtual: agenda, turnos, registro, marcas del personal y conteos opcionales |
-| `poc/submodelos.py` | Llegadas, despacho y ocupación física, con su calibración |
-| `poc/pronostico.py` | Modelo general: tiempos de cada paciente, puestos, atenciones por plazo, personas en la sala |
-| `poc/recomendacion.py` | Compara acciones: ventanilla, puesto o correr citas (máximo 10) |
-| `poc/validacion.py` | Validación por submodelo, del modelo completo y calibración en el tiempo |
-| `poc/vivo.py` | Registro en vivo de un día de demostración |
-| `poc/db.py`, `poc/preparar.py` | Base SQLite y preparación |
-| `app.py` | Panel web (Streamlit y Plotly) |
+| Página | Para quién | Qué responde | Objetivo |
+|---|---|---|---|
+| Recepción | Personal | Anotar llegadas; a qué hora llaman y sale cada uno; cuándo se libera cada puesto; qué hacer ahora | OE1 y sugerencias del profesor |
+| Plan del día | Jefatura | Cuántas personas hacen falta en recepción y en los puestos en cada franja; mapa de calor; espera por etapa; citas que conviene correr; patrón histórico | OE3 |
+| Escenarios | Informe | 81 escenarios con 30 réplicas; contraste de la hipótesis de diagnóstico; sensibilidad; probar un escenario | OE2 y OE4 |
+| Verificación | Informe | Las cinco pruebas: estado verdadero, ley de Little, Erlang C, condiciones extremas y validez aparente | OE5 |
+| El modelo que aprende | Informe | Los tres submodelos del profesor (llegadas, despacho y ocupación física), cómo aprenden y su validación | Sugerencia del profesor |
+| Cómo funciona | Todos | Qué dijo el profesor y cómo quedó, alineación con el informe 2, qué significa cada número y alcances | |
 
-## El registro: sin preguntarle nada al paciente
+## Guion para la demostración (unos 6 minutos)
 
-| Evento | Lo captura |
-|---|---|
-| Llegada | El tótem que entrega el número |
-| Llamado a ventanilla y confirmación | La pantalla de números y admisión |
-| Llamado al puesto, puesto y tecnólogo | El sistema de llamado por pantalla y altavoz |
-| Término de cada toma | La tecnóloga al cerrar la atención |
-| Estado de la sala | Un toque por media hora del personal: normal, llena (sin sillas libres) o colapsada |
-| Conteo de personas (opcional) | Un conteo rápido o un sensor de ocupación |
+1. **Recepción a las 8:00.** Botón "+1 hora". La sala se llena y aparecen los avisos: falta una persona en
+   recepción, hay riesgo de colapso y hay pacientes de Oncología o Trasplante esperando con la sala llena.
+2. **Anotar una urgencia.** Elegir examen, edad y programa y apretar "Anotar llegada". La tarjeta dice a qué hora lo
+   llaman, a qué hora sale y qué decirle al paciente.
+3. **Aplicar la dotación recomendada** y avanzar 30 minutos: los pacientes virtuales responden al cambio y la
+   espera baja.
+4. **Plan del día.** La dotación recomendada para todo el día y dónde sobra personal.
+5. **Escenarios y Verificación.** La hipótesis del informe 2 y las cinco pruebas aprobadas.
+6. **Cómo funciona.** Cada sugerencia del profesor, con la hora del audio, y dónde quedó en el panel.
 
-La clave para aprender los acompañantes sin preguntarlos es que "llena" significa 14 sillas ocupadas, un número
-físico conocido. Con eso el modelo deduce cuántas personas trae cada paciente según su edad y su examen.
+Para repetir la demostración, usar "Reiniciar".
 
-## Guion para la demostración
+## Cómo calcula
 
-1. **Supuestos, entradas y salidas.** El modelo separado en tres submodelos, de dónde sale cada valor y los
-   objetivos específicos sugeridos.
-2. **Calibración en el tiempo.** Con el control de la barra lateral en 0 días, el modelo solo tiene supuestos.
-   Al subirlo, cada parámetro se acerca a la verdad del hospital virtual.
-3. **Planificación del día.** Lunes 23-11: pacientes del día, franja pico, dónde se forma la espera, tiempos de
-   cada cita y "Comparar acciones".
-4. **Para el personal (en vivo).** "Avanzar 1 hora": cuándo se libera cada puesto, cuánto esperaría quien llega
-   ahora (agendado o urgencia), cuántos se atienden en 30 y 60 minutos y a qué hora llamarán a cada paciente.
-5. **Validación.** Cada submodelo por separado y el modelo completo, con días que el modelo no vio.
-
-Para repetir la demostración, usa "Reiniciar el día".
-
-## Resultados de la validación
-
-Se calibró con 30 días y se probó con otros 10 que el modelo no vio:
-
-| Medida | Solo supuestos | Calibrado |
-|---|---|---|
-| Error en la hora de llamado de cada paciente, a las 9:00 | 12,2 min | 7,0 min |
-| Atenciones de los próximos 30 y 60 min dentro del rango | 40 % | 80 % |
-| Error por atención en ventanilla | 1,08 min | 0,53 min |
-| Error por toma en el puesto | 1,46 min | 1,20 min |
-| Error en acompañantes por paciente | 0,38 | 0,13 |
-| Error en personas en la sala, antes del día | 2,9 | 2,4 |
+- **Motor de colas (SimPy).** La ventanilla y los puestos son dos colas en serie. Cuántas personas atienden en
+  cada una cambia por franja, las urgencias pasan primero y la curva de glucosa vuelve a las dos horas.
+- **Tiempos de cada paciente.** El sistema parte de lo anotado hasta ahora y de la agenda, y simula el resto del
+  día 30 veces. La hora más probable es la mediana de esas simulaciones, y el rango cubre 8 de cada 10.
+- **Personas necesarias.** Es la menor cantidad de personas en recepción y en los puestos con la que 9 de cada 10
+  pacientes esperan menos que la meta (8 minutos hasta la ventanilla y 7 hasta el puesto, ajustables).
+- **El modelo que aprende.** Cada supuesto inicial vale como unos pocos datos, y el registro lo va desplazando día
+  a día. Los acompañantes se aprenden de los que anota recepción cuando los ve y del toque "sala llena" (14 sillas).
+  Nunca se le pregunta al paciente.
 
 ## Alcances
 
-- El hospital virtual usa la misma estructura de colas que el modelo: la validación demuestra que el modelo se
-  calibra bien solo, no que la estructura represente a la sala real. Eso se comprueba con el registro del
-  hospital, que tiene el mismo formato.
-- El total de pacientes del día no se puede acertar mejor que unos ±5: quién falta y cuántas urgencias llegan es azar.
-- Los valores del hospital virtual (agenda por hora, asistencia, velocidades, acompañantes) son inventados para
-  la demostración. Ninguno debe presentarse como dato del laboratorio.
+- Los valores del hospital virtual (citas por hora, asistencia, velocidades, acompañantes) son inventados para la
+  demostración. Ninguno debe presentarse como dato del laboratorio.
+- El hospital virtual usa la misma estructura de colas que el modelo. La prueba muestra que la herramienta calcula
+  bien y que el modelo aprende. Que la estructura represente a la sala real se comprueba con el protocolo de
+  validación con datos reales (OE5).
+- Las recomendaciones son un apoyo: decidir la dotación y las citas es tarea de la jefatura.

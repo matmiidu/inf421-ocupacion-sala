@@ -3,12 +3,14 @@
 Tablas que tendría el hospital:
   agenda, servicio, registro, conteos, marcas, dias
 Tablas del mundo virtual (solo para la demostración y la validación, el modelo no las lee):
-  verdad_registro (lo que va a pasar en los días futuros), verdad_personas, verdad_acompanantes
+  verdad_pacientes (quién llegará en los días de la demostración y sus tiempos verdaderos),
+  verdad_original (copia para reiniciar el día), verdad_personas (personas en la sala)
 """
 from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -41,16 +43,19 @@ def crear(ruta: Path = RUTA, semilla: int = 2026) -> None:
                       "cerrado": [1] * n_h + [0] * (len(dias) - n_h)}).to_sql("dias", con, index=False)
         pd.DataFrame([{"fecha": d.fecha, "puestos_manana": d.servicio.puestos_manana,
                        "puestos_tarde": d.servicio.puestos_tarde, "n_ventanillas": d.servicio.n_ventanillas,
-                       "tecnologos": ",".join(d.servicio.tecnologos)} for d in dias]
+                       "funcionarias": ",".join(d.servicio.funcionarias)} for d in dias]
                      ).to_sql("servicio", con, index=False)
         pd.concat([d.agenda for d in dias]).to_sql("agenda", con, index=False)
         hist, fut = dias[:n_h], dias[n_h:]
         pd.concat([d.registro.assign(fuente="historial") for d in hist]).to_sql("registro", con, index=False)
         pd.concat([d.conteos.assign(fuente="historial") for d in hist]).to_sql("conteos", con, index=False)
         pd.concat([d.marcas.assign(fuente="historial") for d in hist]).to_sql("marcas", con, index=False)
-        pd.concat([d.registro for d in fut]).to_sql("verdad_registro", con, index=False)
-        pd.concat([d.conteos for d in fut]).to_sql("verdad_conteos", con, index=False)
-        pd.concat([d.marcas for d in fut]).to_sql("verdad_marcas", con, index=False)
+        # Días de la demostración: quién va a llegar y sus tiempos verdaderos. El panel los hace
+        # avanzar con la dotación que tenga el día, así que responden a lo que haga el personal.
+        verdad = pd.concat([d.registro[["fecha", "id_visita", "id_agenda", "hora_agendada", "grupo", "tipo", "programa",
+                                        "urgencia", "llegada"]].merge(d.verdad, on=["fecha", "id_visita"]) for d in fut])
+        verdad.to_sql("verdad_pacientes", con, index=False)
+        verdad.to_sql("verdad_original", con, index=False)
         pd.concat([pd.DataFrame({"fecha": d.fecha, "minuto": np.arange(len(d.personas)), "personas": d.personas})
                    for d in dias]).to_sql("verdad_personas", con, index=False)
         con.commit()
@@ -81,9 +86,31 @@ def escribir(df: pd.DataFrame, tabla: str, ruta: Path = RUTA) -> None:
 
 
 def servicio(fecha: str, ruta: Path = RUTA) -> Servicio:
+    """El turno del día y, si la jefatura cambió la dotación durante el día, su plan por franja."""
     s = leer("servicio", fecha, ruta).iloc[0]
-    return Servicio(puestos_manana=int(s["puestos_manana"]), puestos_tarde=int(s["puestos_tarde"]),
-                    n_ventanillas=int(s["n_ventanillas"]), tecnologos=tuple(s["tecnologos"].split(",")))
+    base = Servicio(puestos_manana=int(s["puestos_manana"]), puestos_tarde=int(s["puestos_tarde"]),
+                    n_ventanillas=int(s["n_ventanillas"]), funcionarias=tuple(s["funcionarias"].split(",")))
+    plan = leer_plan(fecha, ruta)
+    if plan is None:
+        return base
+    return replace(base, plan_puestos=tuple(plan["puestos"]), plan_ventanillas=tuple(plan["ventanillas"]))
+
+
+def leer_plan(fecha: str, ruta: Path = RUTA) -> pd.DataFrame | None:
+    with closing(conectar(ruta)) as con:
+        con.execute("CREATE TABLE IF NOT EXISTS plan_dia (fecha TEXT, franja INTEGER, puestos INTEGER, ventanillas INTEGER)")
+        plan = pd.read_sql("SELECT * FROM plan_dia WHERE fecha = ? ORDER BY franja", con, params=(fecha,))
+    return plan if len(plan) else None
+
+
+def guardar_plan(fecha: str, puestos: list[int], ventanillas: list[int], ruta: Path = RUTA) -> None:
+    """La jefatura cambia la dotación (por ejemplo, al aplicar una recomendación del panel)."""
+    with closing(conectar(ruta)) as con:
+        con.execute("CREATE TABLE IF NOT EXISTS plan_dia (fecha TEXT, franja INTEGER, puestos INTEGER, ventanillas INTEGER)")
+        con.execute("DELETE FROM plan_dia WHERE fecha = ?", (fecha,))
+        con.executemany("INSERT INTO plan_dia VALUES (?, ?, ?, ?)",
+                        [(fecha, k, int(p), int(v)) for k, (p, v) in enumerate(zip(puestos, ventanillas))])
+        con.commit()
 
 
 def datos_entrenamiento(n_historia: int | None = None, ruta: Path = RUTA) -> dict:
@@ -107,7 +134,8 @@ def datos_entrenamiento(n_historia: int | None = None, ruta: Path = RUTA) -> dic
 
 def borrar_dia_vivo(fecha: str, ruta: Path = RUTA) -> None:
     with closing(conectar(ruta)) as con:
-        for t in ["registro", "conteos", "marcas"]:
+        con.execute("CREATE TABLE IF NOT EXISTS plan_dia (fecha TEXT, franja INTEGER, puestos INTEGER, ventanillas INTEGER)")
+        for t in ["registro", "conteos", "marcas", "plan_dia"]:
             con.execute(f"DELETE FROM {t} WHERE fecha = ?", (fecha,))
         con.execute("UPDATE dias SET cerrado = 0 WHERE fecha = ?", (fecha,))
         con.commit()

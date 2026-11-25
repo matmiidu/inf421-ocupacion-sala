@@ -61,16 +61,21 @@ def _fijos(fijos: pd.DataFrame, t0: float, modelo: Modelo, rng: np.random.Genera
         return np.where(total > pasado, total - pasado, rng.exponential(1.0, len(total)) + 0.2)
 
     vent[en_vent] = np.maximum(vent[en_vent] - (t0 - llv[en_vent]), 0.2)
+    etapa[en_vent] = 5; orden[en_vent] = llv[en_vent]
     etapa[espera_box] = 1; orden[espera_box] = conf[espera_box]
     etapa[espera2] = 2; entrada[espera2] = np.maximum(f1[espera2] + ESPERA_CURVA_MIN, t0)
     orden[espera2] = entrada[espera2]
     etapa[en_box1] = 3; orden[en_box1] = ll1[en_box1]; sin_factor[en_box1] = True
-    box1[en_box1] = restante(box1[en_box1], fijos["tm1"].to_numpy()[en_box1], ll1[en_box1])
+    box1[en_box1] = restante(box1[en_box1], fijos["func1"].to_numpy()[en_box1], ll1[en_box1])
     etapa[en_box2] = 4; orden[en_box2] = ll2[en_box2]; sin_factor[en_box2] = True
-    box2[en_box2] = restante(box2[en_box2], fijos["tm2"].to_numpy()[en_box2], ll2[en_box2])
+    box2[en_box2] = restante(box2[en_box2], fijos["func2"].to_numpy()[en_box2], ll2[en_box2])
     entrada[hecho] = np.nan
+    puesto = np.full(n, np.nan)
+    if n:
+        puesto[en_box1] = fijos["puesto1"].to_numpy(float)[en_box1]
+        puesto[en_box2] = fijos["puesto2"].to_numpy(float)[en_box2]
     conocidos = {c: v for c, v in zip(CAMPOS, (llv, conf, ll1, f1, ll2, f2))}
-    return entrada, etapa, orden, vent, box1, box2, sin_factor, conocidos
+    return entrada, etapa, orden, vent, box1, box2, sin_factor, puesto, conocidos
 
 
 def muestrear_dia(modelo: Modelo, agenda: pd.DataFrame, servicio: Servicio, rng: np.random.Generator,
@@ -80,9 +85,9 @@ def muestrear_dia(modelo: Modelo, agenda: pd.DataFrame, servicio: Servicio, rng:
     ml, md, mo = modelo.llegadas, modelo.despacho, modelo.ocupacion
     t0 = estado.t0 if estado else 0.0
     ag = agenda
-    columnas = ["id_visita", "id_agenda", "llegada"] + CAMPOS
+    columnas = ["id_visita", "id_agenda", "llegada", "puesto1", "puesto2", "acompanantes"] + CAMPOS
     fijos = pd.DataFrame({**{c: pd.Series(dtype=float) for c in columnas},
-                          **{c: pd.Series(dtype=object) for c in ["grupo", "tipo", "tm1", "tm2"]},
+                          **{c: pd.Series(dtype=object) for c in ["grupo", "tipo", "programa", "func1", "func2"]},
                           "urgencia": pd.Series(dtype=bool)})
     if estado is not None and len(estado.registro):
         fijos = estado.registro[estado.registro["llegada"] <= t0]
@@ -132,7 +137,7 @@ def muestrear_dia(modelo: Modelo, agenda: pd.DataFrame, servicio: Servicio, rng:
     l_nuevos = np.concatenate([llegada, np.array(ul + s_l, float)])
     c_nuevos = t_nuevos == "Curva de glucosa"
 
-    ent_f, eta_f, ord_f, v_f, b1_f, b2_f, sf_f, con_f = _fijos(fijos, t0, modelo, rng)
+    ent_f, eta_f, ord_f, v_f, b1_f, b2_f, sf_f, pu_f, con_f = _fijos(fijos, t0, modelo, rng)
     grupos_all = np.concatenate([fijos["grupo"].to_numpy(), grupos, np.array(ug + s_g, dtype=object)])
     tipos_all = np.concatenate([fijos["tipo"].to_numpy(), t_nuevos])
     ident = np.concatenate([np.array([f"v{int(x)}" for x in fijos["id_visita"]], dtype=object),
@@ -149,9 +154,14 @@ def muestrear_dia(modelo: Modelo, agenda: pd.DataFrame, servicio: Servicio, rng:
         entrada=np.concatenate([ent_f, l_nuevos]),
         etapa=np.concatenate([eta_f, np.zeros(n_nuevos, int)]),
         orden=np.concatenate([ord_f, l_nuevos]),
-        sin_factor=np.concatenate([sf_f, np.zeros(n_nuevos, bool)]))
+        sin_factor=np.concatenate([sf_f, np.zeros(n_nuevos, bool)]),
+        puesto_ini=np.concatenate([pu_f, np.full(n_nuevos, np.nan)]))
     conocidos = {c: np.concatenate([con_f[c], np.full(n_nuevos, np.nan)]) for c in CAMPOS}
     acomp = rng.poisson(mo.medias(grupos_all, tipos_all)).astype(float)
+    # Los acompañantes que anotó recepción se usan tal cual.
+    anotados = fijos["acompanantes"].to_numpy(float) if "acompanantes" in fijos else np.full(len(fijos), np.nan)
+    sabe = ~np.isnan(anotados)
+    acomp[: len(fijos)][sabe] = anotados[sabe]
     es_sonda = np.array([str(x).startswith("sonda") for x in ident])
     acomp[es_sonda] = 0
     return pac, acomp, conocidos, ident
@@ -210,14 +220,22 @@ def pronosticar(modelo: Modelo, agenda: pd.DataFrame, servicio: Servicio, replic
     jornada = np.arange(N_FRANJAS * DURACION_FRANJA)
     for r in range(replicas):
         pac, acomp, conocidos, ident = muestrear_dia(modelo, agenda, servicio, rng, estado, sondas)
-        rec = completar(simular(pac, puestos, servicio.n_ventanillas, factores), conocidos)
         es_sonda = np.array([str(x).startswith("sonda") for x in ident])
+        ventanillas = servicio.ventanillas_por_franja()
+        # Los dos pacientes de prueba ("si llega alguien ahora") se simulan aparte, cada uno con los
+        # que llegan hasta una hora y media después: así no atrasan a los pacientes de verdad.
+        cerca = pac.llegada < (estado.t0 if estado else 0) + 90
         for nombre in ("agendado", "urgencia"):
             j = np.where(ident == f"sonda_{nombre}")[0]
             if len(j):
-                s_esp[nombre].append(rec.llamado1[j[0]] - pac.llegada[j[0]])
-        pac, rec = _filtrar(pac, ~es_sonda), _filtrar(rec, ~es_sonda)
-        acomp, ident = acomp[~es_sonda], ident[~es_sonda]
+                sel = (cerca & ~es_sonda) | (ident == f"sonda_{nombre}")
+                rs = completar(simular(_filtrar(pac, sel), puestos, ventanillas, factores),
+                               {c: v[sel] for c, v in conocidos.items()})
+                k = int(np.where(ident[sel] == f"sonda_{nombre}")[0][0])
+                s_esp[nombre].append(rs.llamado1[k] - pac.llegada[j[0]])
+        pac, acomp, ident = _filtrar(pac, ~es_sonda), acomp[~es_sonda], ident[~es_sonda]
+        conocidos = {c: v[~es_sonda] for c, v in conocidos.items()}
+        rec = completar(simular(pac, puestos, ventanillas, factores), conocidos)
         P[r] = personas_en_sala(pac, rec, acomp)
         total[r] = len(pac)
         ini = np.concatenate([rec.llamado1, rec.llamado2]); ini = ini[~np.isnan(ini)]
@@ -238,6 +256,7 @@ def pronosticar(modelo: Modelo, agenda: pd.DataFrame, servicio: Servicio, replic
             if x != "u":
                 d = acum[x]
                 d["llegada"].append(pac.llegada[i]); d["llamado"].append(rec.llamado1[i])
+                d["ventanilla"].append(rec.llamado_v[i])
                 d["llamado2"].append(rec.llamado2[i]); d["salida"].append(salida[i])
 
     bloques = P[:, : N_FRANJAS * DURACION_FRANJA].reshape(replicas, N_FRANJAS, DURACION_FRANJA).max(axis=2)
@@ -260,7 +279,7 @@ def pronosticar(modelo: Modelo, agenda: pd.DataFrame, servicio: Servicio, replic
         "Espera por el puesto (min)": eb_m,
         "Espera total P90 (min)": et_m,
         "Uso de puestos (%)": 100 * Up.mean(axis=0) / np.array(puestos),
-        "Uso de ventanillas (%)": 100 * Uv.mean(axis=0) / servicio.n_ventanillas,
+        "Uso de ventanillas (%)": 100 * Uv.mean(axis=0) / np.maximum(servicio.ventanillas_por_franja(), 1),
         "Personas máx. (mediana)": np.median(bloques, axis=0).round(0),
         "Personas máx. (P90)": np.percentile(bloques, 90, axis=0).round(0),
         "Prob. sala llena": (bloques >= SILLAS).mean(axis=0),
@@ -272,17 +291,21 @@ def pronosticar(modelo: Modelo, agenda: pd.DataFrame, servicio: Servicio, replic
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         for x, d in acum.items():
-            ll, la, l2, sa = (np.array(d[c], float) for c in ("llegada", "llamado", "llamado2", "salida"))
+            ll, la, l2, sa, lv = (np.array(d[c], float) for c in ("llegada", "llamado", "llamado2", "salida",
+                                                                  "ventanilla"))
             esp = la - ll
             hay2 = (~np.isnan(l2)).any()
             filas.append({"id": x, "replicas": len(ll), "llegada": np.median(ll),
+                          "ventanilla": np.nanmedian(lv),
+                          "salida_p10": np.nanpercentile(sa, 10), "salida_p90": np.nanpercentile(sa, 90),
                           "llamado": np.nanmedian(la), "llamado_p10": np.nanpercentile(la, 10),
                           "llamado_p90": np.nanpercentile(la, 90), "espera": np.nanmedian(esp),
                           "espera_p90": np.nanpercentile(esp, 90), "salida": np.nanmedian(sa),
                           "llamado2": np.nanmedian(l2) if hay2 else np.nan,
                           "llamado2_p90": np.nanpercentile(l2, 90) if hay2 else np.nan})
-    por_paciente = pd.DataFrame(filas, columns=["id", "replicas", "llegada", "llamado", "llamado_p10", "llamado_p90",
-                                                "espera", "espera_p90", "salida", "llamado2", "llamado2_p90"])
+    por_paciente = pd.DataFrame(filas, columns=["id", "replicas", "llegada", "ventanilla", "llamado", "llamado_p10",
+                                                "llamado_p90", "espera", "espera_p90", "salida", "salida_p10",
+                                                "salida_p90", "llamado2", "llamado2_p90"])
     por_paciente["prob_llega"] = por_paciente["replicas"] / replicas
     return Pronostico(P, tabla, por_paciente, total, inicios, {k: np.array(v) for k, v in s_esp.items()},
                       mo.umbral, estado.t0 if estado else 0.0)
@@ -307,9 +330,9 @@ def estado_puestos(modelo: Modelo, registro: pd.DataFrame, servicio: Servicio, t
     k = min(int(t0 // DURACION_FRANJA), N_FRANJAS - 1)
     activos = servicio.puestos_por_franja()[k]
     filas = []
-    for p in range(1, servicio.puestos_manana + 1):
-        tm = servicio.tecnologos[p - 1]
-        fila = {"Puesto": p, "Tecnólogo": tm, "Velocidad": md.velocidad.get(tm, 1.0)}
+    for p in range(1, max(servicio.puestos_por_franja()) + 1):
+        tm = servicio.funcionarias[p - 1]
+        fila = {"Puesto": p, "Funcionaria": tm, "Velocidad": md.velocidad.get(tm, 1.0)}
         ocupante = None
         if len(registro):
             for etapa in (1, 2):
@@ -324,14 +347,15 @@ def estado_puestos(modelo: Modelo, registro: pd.DataFrame, servicio: Servicio, t
             resto = d[d > pasado] - pasado
             if len(resto) < 30:
                 resto = rng.exponential(1.0, 300) + 0.2
-            fila.update({"Estado": "Atendiendo", "Examen": v["tipo"], "Minutos en el puesto": pasado,
+            fila.update({"Estado": "Atendiendo", "Examen": v["tipo"], "Número": int(v["id_visita"]),
+                         "Minutos en el puesto": pasado,
                          "Se libera en (min)": float(np.median(resto)),
                          "A más tardar (min, P90)": float(np.percentile(resto, 90))})
         elif p <= activos:
-            fila.update({"Estado": "Libre", "Examen": "", "Minutos en el puesto": np.nan,
+            fila.update({"Estado": "Libre", "Examen": "", "Número": None, "Minutos en el puesto": np.nan,
                          "Se libera en (min)": 0.0, "A más tardar (min, P90)": 0.0})
         else:
-            fila.update({"Estado": "Cerrado", "Examen": "", "Minutos en el puesto": np.nan,
+            fila.update({"Estado": "Cerrado", "Examen": "", "Número": None, "Minutos en el puesto": np.nan,
                          "Se libera en (min)": np.nan, "A más tardar (min, P90)": np.nan})
         filas.append(fila)
     return pd.DataFrame(filas)

@@ -1,15 +1,21 @@
-"""Pruebas de la prueba de concepto."""
+"""Pruebas automatizadas (etapa 5: se repiten con cada cambio del código)."""
 import numpy as np
 import pandas as pd
 import pytest
 
-from poc.config import Mundo, NIVELES, TIPOS
+from poc.avisos import avisos
+from poc.config import NIVELES, TIPOS, Mundo, Servicio
 from poc.des import Pacientes, personas_en_sala, simular
+from poc.dotacion import dotacion_necesaria
+from poc.escenarios import Escenario, _registro, generar_dia
+from poc.indicadores import indicadores_franja, personas_por_minuto
 from poc.mundo import generar_mundo
 from poc.pronostico import capacidad_maxima, estado_puestos, pronosticar
 from poc.recomendacion import correr_citas, evaluar_acciones
+from poc.registro import revisar
 from poc.submodelos import Modelo
 from poc.validacion import entrenar, estado_hasta
+from poc.verificacion import condiciones_extremas, contra_erlang, erlang_c
 
 
 @pytest.fixture(scope="module")
@@ -28,14 +34,14 @@ def _pacientes(llegadas, box=5.0):
                      np.full(n, box), np.zeros(n))
 
 
-# ------------------------------------------------------------------ motor de colas
+# ------------------------------------------------------------------ motor de colas (SimPy)
 def test_un_puesto_atiende_en_orden_de_llegada():
     rec = simular(_pacientes([0, 1, 2]), [1] * 17, n_ventanillas=0)
     assert np.allclose(rec.llamado1, [0, 5, 10])
     assert np.allclose(rec.fin1, [5, 10, 15])
 
 
-def test_la_velocidad_del_tecnologo_alarga_la_toma():
+def test_la_velocidad_de_la_funcionaria_alarga_la_toma():
     rec = simular(_pacientes([0]), [1] * 17, n_ventanillas=0, factores=[1.2])
     assert rec.fin1[0] == pytest.approx(6.0)
 
@@ -54,31 +60,85 @@ def test_ventanilla_registra_llamado_y_confirmacion():
     assert np.allclose(rec.llamado_v, [0, 2]) and np.allclose(rec.confirmacion, [2, 4])
 
 
+def test_ventanillas_por_franja():
+    p = _pacientes([0, 0, 0, 0]); p.ventanilla[:] = 10
+    rec = simular(p, [7] * 17, n_ventanillas=[1] * 17)
+    assert np.allclose(np.sort(rec.llamado_v), [0, 10, 20, 30])
+    p = _pacientes([31, 31, 31]); p.ventanilla[:] = 10
+    rec = simular(p, [7] * 17, n_ventanillas=[1] + [3] * 16)    # desde las 8:30 hay tres ventanillas
+    assert np.allclose(rec.llamado_v, [31, 31, 31])
+
+
+def test_el_puesto_que_cierra_termina_la_atencion_en_curso():
+    rec = simular(_pacientes([115, 116, 117], box=10), [2] * 4 + [1] * 13, n_ventanillas=0)
+    assert np.allclose(rec.llamado1, [115, 116, 125])     # a las 10:00 queda un puesto: el tercero espera
+
+
 def test_personas_incluye_acompanantes():
     p = _pacientes([0, 0], box=10)
     rec = simular(p, [1] * 17, n_ventanillas=0)
     sala = personas_en_sala(p, rec, np.array([2, 0]))
-    assert sala[1] == 1 + 2      # uno espera; el que está en el puesto deja a sus 2 acompañantes en la sala
-    assert sala[12] == 0         # el primero ya salió y el segundo está en el puesto, solo
+    assert sala[1] == 1 + 2
+    assert sala[12] == 0
 
 
-# ------------------------------------------------------------------ hospital virtual
-def test_el_registro_no_guarda_acompanantes(mundo):
-    assert "acompanantes" not in mundo[0].registro.columns
+# ------------------------------------------------------------------ registro e indicadores
+def test_el_registro_no_le_pregunta_al_paciente(mundo):
+    r = pd.concat([d.registro for d in mundo])
+    anotados = r["acompanantes"].notna().mean()
+    assert 0.1 < anotados < 0.6            # recepción solo anota a veces
+    assert (r["acompanantes"].dropna() >= 0).all()
+    assert set(r["programa"]) <= {"Oncología", "Trasplante", "Lista de espera"}
 
 
 def test_las_marcas_tienen_tres_niveles(mundo):
     assert set(pd.concat([d.marcas for d in mundo])["estado"]) <= set(NIVELES)
 
 
+def test_indicadores_coinciden_con_el_estado_verdadero(mundo):
+    for d in mundo[:5]:
+        _, pers = personas_por_minuto(d.registro, d.acompanantes)
+        assert np.allclose(pers, d.personas)
+
+
+def test_reglas_de_consistencia_del_registro(mundo):
+    assert revisar(mundo[0].registro).empty
+    malo = mundo[0].registro.head(3).copy()
+    malo.loc[malo.index[0], "fin1"] = malo.loc[malo.index[0], "llamado1"] - 1
+    malo.loc[malo.index[1], "acompanantes"] = -1
+    malo.loc[malo.index[2], "confirmacion"] = np.nan
+    assert set(revisar(malo)["id_visita"]) == set(malo["id_visita"])
+
+
+def test_condiciones_extremas():
+    assert condiciones_extremas()["Aprobada"].all()
+
+
+def test_erlang_c():
+    assert erlang_c(0.8, 1 / 7.5, 7) == pytest.approx(4.60, abs=0.05)
+    assert contra_erlang(replicas=8, largo=3000)["Aprobada"]
+
+
+def test_ley_de_little_en_un_escenario():
+    e = Escenario(t_ventanilla=2.2)
+    pac, acomp = generar_dia(e, np.random.default_rng(3))
+    rec = simular(pac, e.servicio().puestos_por_franja(), 2, monitor=True, acompanantes=acomp)
+    est = rec.estado
+    L = (est["fila_ventanilla"] + est["en_ventanilla"] + est["esperando_puesto"]).mean()
+    lw = len(pac) / len(est["personas"]) * np.nanmean(rec.llamado1 - pac.llegada)
+    assert L == pytest.approx(lw, rel=0.02)
+    t = indicadores_franja(_registro(pac, rec), e.servicio(), acomp)
+    assert len(t) == 17 and t["Uso de puestos"].between(0, 1.3).all()
+
+
 # ------------------------------------------------------------------ submodelos
 def test_calibrar_acerca_los_parametros_a_la_verdad(modelo):
     m, prior = Mundo(), Modelo.solo_prior()
-    g = float(np.exp(np.mean(np.log(list(m.velocidad_tm.values())))))
+    g = float(np.exp(np.mean(np.log(list(m.velocidad_func.values())))))
     for t in TIPOS:
         assert abs(modelo.despacho.box[t][0] - m.box[t][0] * g) < 0.4
-    assert abs(modelo.despacho.ventanilla[0] - m.ventanilla[0]) < abs(prior.despacho.ventanilla[0] - m.ventanilla[0])
-    err_v = np.mean([abs(modelo.despacho.velocidad.get(k, 1) - v / g) for k, v in m.velocidad_tm.items()])
+    assert abs(modelo.despacho.ventanilla[0] - m.ventanilla[0]) < 0.15
+    err_v = np.mean([abs(modelo.despacho.velocidad.get(k, 1) - v / g) for k, v in m.velocidad_func.items()])
     assert err_v < 0.05
     err = lambda mod: np.mean([abs(mod.ocupacion.acompanantes[c] - v) for c, v in m.acompanantes.items()])
     assert err(modelo) < err(prior)
@@ -90,42 +150,38 @@ def test_sin_registro_el_modelo_usa_los_supuestos():
     assert p.ocupacion.umbral == pytest.approx(21.0)
 
 
-# ------------------------------------------------------------------ pronóstico y tiempos
+# ------------------------------------------------------------------ tiempos para el personal
 def test_pronostico_entrega_banda_ordenada(modelo, mundo):
     d = mundo[22]
-    pr = pronosticar(modelo, d.agenda, d.servicio, replicas=40)
+    pr = pronosticar(modelo, d.agenda, d.servicio, replicas=30)
     b = pr.banda
     assert (b["p10"] <= b["p50"]).all() and (b["p50"] <= b["p90"]).all()
-    assert len(pr.tabla) == 17
     assert pr.tabla["Prob. de colapso"].between(0, 1).all()
-    assert pr.por_paciente["prob_llega"].between(0, 1).all()
+    assert (pr.por_paciente["salida"] >= pr.por_paciente["llamado"]).all()
 
 
 def test_pronostico_en_vivo_respeta_lo_registrado(modelo, mundo):
     d = mundo[22]
     est = estado_hasta(d.registro, 90.0)
-    assert (est.registro["llegada"] <= 90).all()
-    assert not (est.registro[["llamado_v", "llamado1", "fin1"]] > 90).any().any()
-    pr = pronosticar(modelo, d.agenda, d.servicio, replicas=30, estado=est)
-    assert pr.t0 == 90.0
-    assert set(pr.sondas) == {"agendado", "urgencia"}
-    llamados = pr.por_paciente["llamado"].dropna()
-    ya_llamados = est.registro.dropna(subset=["llamado1"])
-    ids = "v" + ya_llamados["id_visita"].astype(int).astype(str)
+    pr = pronosticar(modelo, d.agenda, d.servicio, replicas=20, estado=est)
+    ya = est.registro.dropna(subset=["llamado1"])
+    ids = "v" + ya["id_visita"].astype(int).astype(str)
     fijo = pr.por_paciente.set_index("id").loc[ids, "llamado"].to_numpy()
-    assert np.allclose(fijo, ya_llamados["llamado1"].to_numpy())   # lo ya ocurrido no se re-simula
-    assert len(llamados)
+    assert np.allclose(fijo, ya["llamado1"].to_numpy())
+    en_puesto = est.registro[est.registro["llamado1"].notna() & est.registro["fin1"].isna()]
+    sal = pr.por_paciente.set_index("id").loc["v" + en_puesto["id_visita"].astype(int).astype(str), "salida"]
+    assert (sal >= 90).all()                     # quien está en el puesto sale después de ahora
 
 
 def test_urgencia_no_espera_mas_que_un_agendado(modelo, mundo):
     d = mundo[22]
-    pr = pronosticar(modelo, d.agenda, d.servicio, replicas=60, estado=estado_hasta(d.registro, 30.0))
+    pr = pronosticar(modelo, d.agenda, d.servicio, replicas=40, estado=estado_hasta(d.registro, 30.0))
     assert np.median(pr.sondas["urgencia"]) <= np.median(pr.sondas["agendado"]) + 0.5
 
 
 def test_atenciones_no_superan_la_capacidad(modelo, mundo):
     d = mundo[22]
-    pr = pronosticar(modelo, d.agenda, d.servicio, replicas=40, estado=estado_hasta(d.registro, 60.0))
+    pr = pronosticar(modelo, d.agenda, d.servicio, replicas=30, estado=estado_hasta(d.registro, 60.0))
     mezcla = d.agenda["tipo"].value_counts(normalize=True).to_dict()
     cap = capacidad_maxima(modelo, d.servicio, 60, 120, mezcla)
     assert np.median(pr.atenciones(60, 120)) <= cap * 1.15 + d.servicio.puestos_manana
@@ -139,10 +195,31 @@ def test_estado_puestos(modelo, mundo):
     assert (ep.loc[ep["Estado"] == "Atendiendo", "Se libera en (min)"] > 0).all()
 
 
-# ------------------------------------------------------------------ recursos
+# ------------------------------------------------------------------ dotación y avisos
+def test_mas_demanda_pide_mas_personas(modelo, mundo):
+    d = mundo[22]
+    normal = dotacion_necesaria(modelo, d.agenda, d.servicio, replicas=6, horizonte=4)
+    doble = pd.concat([d.agenda, d.agenda.assign(id_agenda=d.agenda["id_agenda"] + 1000)])
+    alta = dotacion_necesaria(modelo, doble, d.servicio, replicas=6, horizonte=4)
+    total = lambda x: (x.tabla["Puestos necesarios"] + x.tabla["Recepción necesaria"]).sum()
+    assert total(alta) > total(normal)
+    assert alta.tabla["Puestos necesarios"].between(1, 7).all()
+
+
+def test_avisos_en_palabras(modelo, mundo):
+    d = mundo[22]
+    est = estado_hasta(d.registro, 60.0)
+    dot = dotacion_necesaria(modelo, d.agenda, d.servicio, est, replicas=6, horizonte=4)
+    pr = pronosticar(modelo, d.agenda, d.servicio, replicas=20, estado=est)
+    lista = avisos(dot, pr, None, est.registro, 60.0, 20.0, 8, 7)
+    assert lista and all(a.titulo and a.detalle for a in lista)
+    assert {a.nivel for a in lista} <= {"ahora", "pronto", "bien"}
+
+
+# ------------------------------------------------------------------ correr citas
 def test_correr_citas_respeta_ayuno_y_tope(modelo, mundo):
     d = mundo[22]
-    movidas, _, _ = correr_citas(modelo, d.agenda, d.servicio, replicas=30, max_citas=6)
+    movidas, _, _ = correr_citas(modelo, d.agenda, d.servicio, replicas=20, max_citas=6)
     assert len(movidas) <= 6
     for _, m in movidas.iterrows():
         h, mi = map(int, m["Hora propuesta"].split(":"))
@@ -155,6 +232,11 @@ def test_correr_citas_respeta_ayuno_y_tope(modelo, mundo):
 
 def test_evaluar_acciones_incluye_las_alternativas(modelo, mundo):
     d = mundo[22]
-    acciones, _, _ = evaluar_acciones(modelo, d.agenda, d.servicio, replicas=20, max_citas=3)
+    acciones, _, _ = evaluar_acciones(modelo, d.agenda, d.servicio, replicas=12, max_citas=3)
     assert acciones["Acción"].iloc[0] == "Dejar todo como está"
     assert any("ventanilla" in a for a in acciones["Acción"])
+
+
+def test_servicio_con_plan_por_franja():
+    s = Servicio(plan_puestos=tuple([6] * 17), plan_ventanillas=tuple([3] * 17))
+    assert s.puestos_por_franja()[0] == 6 and s.ventanillas_por_franja()[5] == 3

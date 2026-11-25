@@ -1,26 +1,29 @@
-"""Motor de colas de la sala: la "cañería" del profesor.
+"""Motor de colas de la sala, escrito con SimPy (simulación de eventos discretos).
 
-Entra un flujo de pacientes (llegadas), pasa por la ventanilla y por los puestos de punción
-(el estrechamiento), y lo que se acumula entre la entrada y la salida es la sala de espera
-(el estanque). El mismo motor se usa de dos formas:
+Es la "cañería" del profesor y el sistema de dos colas en serie del marco metodológico
+(etapa 2): entra un flujo de pacientes, pasa por la recepción en ventanilla y por los puestos
+de punción, y lo que se acumula entre la entrada y la salida es la sala de espera.
 
-- con los valores verdaderos del mundo virtual, para generar el registro de los pacientes
-  virtuales (mundo.py);
-- con los valores aprendidos por los submodelos, para pronosticar un día (pronostico.py).
+- Cada ventanilla es una persona de recepción y cada puesto una funcionaria: cada una toma al
+  siguiente paciente de su fila (las urgencias pasan primero). Cuántas ventanillas y puestos
+  están abiertos cambia por franja; al cerrar, se termina la atención en curso.
+- La curva de glucosa vuelve a la fila dos horas después de la primera toma.
 
-Es una simulación de eventos discretos escrita con heapq, sin SimPy, porque el pronóstico
-la repite cientos de veces por día y necesita ser rápida.
+El mismo motor se usa de dos formas:
+
+- con los valores verdaderos del hospital virtual, para generar el registro de los pacientes
+  virtuales (mundo.py), guardando además el estado verdadero minuto a minuto (verificación);
+- con los valores aprendidos por los submodelos, para estimar los tiempos de cada paciente.
 """
 from __future__ import annotations
 
-import heapq
+import itertools
 from dataclasses import dataclass
 
 import numpy as np
+import simpy
 
 from .config import DURACION_FRANJA, ESPERA_CURVA_MIN, HORIZONTE_MIN, N_FRANJAS
-
-LLEGA, FIN_VENTANILLA, FIN_BOX, VUELVE, CAMBIO = range(5)
 
 
 @dataclass
@@ -32,13 +35,15 @@ class Pacientes:
     ventanilla: np.ndarray    # minutos de atención en ventanilla
     box1: np.ndarray          # minutos en el puesto (primera toma)
     box2: np.ndarray          # minutos en el puesto (segunda toma, solo curva)
-    # Para pronosticar durante el día: dónde está cada paciente en t0 y cuándo entra al motor.
+    # Para estimar durante el día: dónde está cada paciente en t0 y cuándo entra al motor.
     # etapa 0 = por pasar a ventanilla, 1 = esperando el puesto, 2 = esperando la segunda toma,
-    # 3 = en el puesto (primera toma), 4 = en el puesto (segunda toma). entrada NaN = ya se fue.
+    # 3 = en el puesto (primera toma), 4 = en el puesto (segunda toma), 5 = en ventanilla.
+    # entrada NaN = ya se fue.
     entrada: np.ndarray | None = None
     etapa: np.ndarray | None = None
-    orden: np.ndarray | None = None   # desempate en la fila (hora en que se puso en ella)
-    sin_factor: np.ndarray | None = None   # True: su duración ya es la definitiva (en el puesto en t0)
+    orden: np.ndarray | None = None        # desempate en la fila (hora en que se puso en ella)
+    sin_factor: np.ndarray | None = None   # True: su duración ya es la definitiva
+    puesto_ini: np.ndarray | None = None   # puesto que ocupa en t0 (etapas 3 y 4)
 
     def __len__(self) -> int:
         return len(self.llegada)
@@ -55,110 +60,214 @@ class Recorrido:
     fin2: np.ndarray
     puesto1: np.ndarray
     puesto2: np.ndarray
+    estado: dict | None = None   # estado verdadero minuto a minuto (solo si se pide)
 
     @property
     def salida(self) -> np.ndarray:
         return np.where(np.isnan(self.fin2), self.fin1, self.fin2)
 
 
-def simular(p: Pacientes, puestos_por_franja: list[int], n_ventanillas: int,
-            factores: list[float] | None = None) -> Recorrido:
-    """factores[k]: cuánto más lento es el tecnólogo del puesto k+1 (1 = promedio)."""
-    n = len(p)
-    factores = list(factores) if factores is not None else [1.0] * max(puestos_por_franja)
-    sin_factor = np.zeros(n, bool) if p.sin_factor is None else p.sin_factor
-    llv = np.full(n, np.nan)
-    conf = np.full(n, np.nan); ll1 = np.full(n, np.nan); f1 = np.full(n, np.nan)
-    ll2 = np.full(n, np.nan); f2 = np.full(n, np.nan)
-    pu1 = np.full(n, np.nan); pu2 = np.full(n, np.nan)
-
+def _bordes(puestos_por_franja: list[int]):
+    """Funciones para saber cuántos puestos hay en cada minuto y cuándo cambia."""
     def capacidad(t: float) -> int:
         return puestos_por_franja[min(max(int(t // DURACION_FRANJA), 0), N_FRANJAS - 1)]
 
-    eventos: list = []
-    seq = 0
+    def proximo(t: float, activo: bool, k: int) -> float | None:
+        """Próximo borde de franja en que el puesto k pasa a estar activo (o inactivo)."""
+        for j in range(int(t // DURACION_FRANJA) + 1, N_FRANJAS):
+            if (puestos_por_franja[j] >= k) == activo:
+                return float(j * DURACION_FRANJA)
+        return None
+    return capacidad, proximo
+
+
+def simular(p: Pacientes, puestos_por_franja: list[int], n_ventanillas: int | list[int],
+            factores: list[float] | None = None, monitor: bool = False,
+            acompanantes: np.ndarray | None = None) -> Recorrido:
+    """n_ventanillas: un número fijo o uno por franja. factores[k]: cuánto más lenta es la
+    funcionaria del puesto k+1 (1 = promedio).
+
+    Con monitor=True guarda el estado verdadero minuto a minuto: pacientes en la fila de
+    ventanilla, en ventanilla, esperando el puesto, entre las tomas de la curva, en los puestos
+    y, si se dan los acompañantes, las personas en la sala.
+    """
+    n = len(p)
+    env = simpy.Environment()
+    n_puestos = max(max(puestos_por_franja), 1)
+    factores = list(factores) if factores is not None else [1.0] * n_puestos
+    factores += [1.0] * (n_puestos - len(factores))
+    sin_factor = np.zeros(n, bool) if p.sin_factor is None else p.sin_factor
     entrada = p.llegada if p.entrada is None else p.entrada
     etapa_ini = np.zeros(n, int) if p.etapa is None else p.etapa
     orden = entrada if p.orden is None else p.orden
+    puesto_ini = np.full(n, np.nan) if p.puesto_ini is None else p.puesto_ini
+
+    llv = np.full(n, np.nan); conf = np.full(n, np.nan)
+    ll1 = np.full(n, np.nan); f1 = np.full(n, np.nan)
+    ll2 = np.full(n, np.nan); f2 = np.full(n, np.nan)
+    pu1 = np.full(n, np.nan); pu2 = np.full(n, np.nan)
+
+    vent_franja = [n_ventanillas] * N_FRANJAS if np.isscalar(n_ventanillas) else list(n_ventanillas)
+    capacidad, proximo = _bordes(puestos_por_franja)
+    cap_v, proximo_v = _bordes(vent_franja)
+    hay_ventanilla = max(vent_franja) > 0
+    seq = itertools.count()
+    fila = simpy.PriorityStore(env)       # esperando el puesto
+    fila_v = simpy.PriorityStore(env)     # esperando la ventanilla
+    cuenta = {"en_puesto": 0, "entre_tomas": 0, "en_ventanilla": 0}
+
+    def a_la_fila(i: int, prio: int, orden_i: float, etapa: int):
+        fila.put(simpy.PriorityItem((prio, orden_i, next(seq)), (i, etapa)))
+
+    def termino(i: int, etapa: int):
+        if etapa == 1:
+            f1[i] = env.now
+            if p.curva[i]:
+                env.process(vuelve(i))
+        else:
+            f2[i] = env.now
+
+    def vuelve(i: int):
+        cuenta["entre_tomas"] += 1
+        yield env.timeout(ESPERA_CURVA_MIN)
+        cuenta["entre_tomas"] -= 1
+        a_la_fila(i, 1, env.now, 2)      # la segunda toma tiene hora fija: va antes que los normales
+
+    def paciente(i: int):
+        yield env.timeout(max(float(entrada[i]) - env.now, 0.0))
+        e = etapa_ini[i]
+        prio = 0 if p.urgencia[i] else 2
+        if e == 1:
+            a_la_fila(i, prio, float(orden[i]), 1)
+        elif e == 2:
+            a_la_fila(i, 1, float(orden[i]), 2)
+        elif not hay_ventanilla:
+            llv[i] = conf[i] = env.now
+            a_la_fila(i, prio, env.now, 1)
+        else:
+            # quien ya estaba en ventanilla en t0 termina primero
+            clave = (-1 if e == 5 else prio, float(orden[i]), next(seq))
+            fila_v.put(simpy.PriorityItem(clave, i))
+
+    def recepcion(k: int):
+        """La persona de la ventanilla k: llama al siguiente número mientras su ventanilla esté abierta."""
+        while True:
+            t = env.now
+            if k > cap_v(t):
+                nxt = proximo_v(t, True, k)
+                if nxt is None:
+                    return
+                yield env.timeout(nxt - t)
+                continue
+            cierre = proximo_v(t, False, k)
+            pedido = fila_v.get()
+            if cierre is None:
+                item = yield pedido
+            else:
+                yield pedido | env.timeout(cierre - t)
+                if not pedido.triggered:
+                    pedido.cancel()
+                    continue
+                item = pedido.value
+            i = item.item
+            if np.isnan(llv[i]):
+                llv[i] = env.now
+            cuenta["en_ventanilla"] += 1
+            yield env.timeout(float(p.ventanilla[i]))
+            cuenta["en_ventanilla"] -= 1
+            conf[i] = env.now
+            a_la_fila(i, 0 if p.urgencia[i] else 2, env.now, 1)
+
+    def atender(k: int, i: int, etapa: int):
+        if etapa == 1:
+            ll1[i] = env.now; pu1[i] = k; dur = p.box1[i]
+        else:
+            ll2[i] = env.now; pu2[i] = k; dur = p.box2[i]
+        if not sin_factor[i]:
+            dur = dur * factores[k - 1]
+        cuenta["en_puesto"] += 1
+        yield env.timeout(float(dur))
+        cuenta["en_puesto"] -= 1
+        termino(i, etapa)
+
+    def funcionaria(k: int, ocupante):
+        if ocupante is not None:          # en t0 ya estaba atendiendo a alguien
+            i, etapa = ocupante
+            (pu1 if etapa == 1 else pu2)[i] = k
+            yield env.timeout(max(float(entrada[i]) - env.now, 0.0))   # el pronóstico parte en t0
+            cuenta["en_puesto"] += 1
+            yield env.timeout(float(p.box1[i] if etapa == 1 else p.box2[i]))
+            cuenta["en_puesto"] -= 1
+            termino(i, etapa)
+        while True:
+            t = env.now
+            if k > capacidad(t):
+                nxt = proximo(t, True, k)
+                if nxt is None:
+                    return
+                yield env.timeout(nxt - t)
+                continue
+            cierre = proximo(t, False, k)
+            pedido = fila.get()
+            if cierre is None:
+                item = yield pedido
+            else:
+                yield pedido | env.timeout(cierre - t)
+                if not pedido.triggered:
+                    pedido.cancel()
+                    continue
+                item = pedido.value
+            i, etapa = item.item
+            yield from atender(k, i, etapa)
+
+    # quién ocupa cada puesto al inicio (pronóstico durante el día)
+    ocupantes: dict[int, tuple[int, int]] = {}
+    sin_puesto = []
+    for i in np.where(np.isin(etapa_ini, (3, 4)) & ~np.isnan(entrada))[0]:
+        etapa = 1 if etapa_ini[i] == 3 else 2
+        k = int(puesto_ini[i]) if not np.isnan(puesto_ini[i]) else -1
+        if 1 <= k <= n_puestos and k not in ocupantes:
+            ocupantes[k] = (i, etapa)
+        else:
+            sin_puesto.append((i, etapa))
+    for i, etapa in sin_puesto:
+        libres = [k for k in range(1, n_puestos + 1) if k not in ocupantes]
+        if libres:
+            ocupantes[libres[0]] = (i, etapa)
+    for k in range(1, n_puestos + 1):
+        env.process(funcionaria(k, ocupantes.get(k)))
+    for k in range(1, max(vent_franja) + 1):
+        env.process(recepcion(k))
     for i in range(n):
-        if not np.isnan(entrada[i]):
-            eventos.append((float(entrada[i]), seq, LLEGA, i)); seq += 1
-    for k in range(1, N_FRANJAS):
-        eventos.append((float(k * DURACION_FRANJA), seq, CAMBIO, -1)); seq += 1
-    heapq.heapify(eventos)
+        if not np.isnan(entrada[i]) and etapa_ini[i] not in (3, 4):
+            env.process(paciente(i))
 
-    cola_v: list = []          # (prioridad, hora, seq, i)
-    cola_b: list = []          # (prioridad, hora, seq, i, etapa)
-    ventanillas_libres = n_ventanillas
-    libres = list(range(1, max(puestos_por_franja) + 1))
-    ocupados = 0
+    estado = None
+    if monitor:
+        estado = {c: np.zeros(HORIZONTE_MIN) for c in
+                  ("fila_ventanilla", "en_ventanilla", "esperando_puesto", "entre_tomas", "en_puesto", "personas")}
+        llegada = p.llegada
+        acomp = np.zeros(n) if acompanantes is None else np.asarray(acompanantes, float)
 
-    def atender_ventanilla(t: float):
-        nonlocal ventanillas_libres, seq
-        while ventanillas_libres > 0 and cola_v:
-            _, _, _, i = heapq.heappop(cola_v)
-            ventanillas_libres -= 1
-            llv[i] = t
-            heapq.heappush(eventos, (t + p.ventanilla[i], seq, FIN_VENTANILLA, i)); seq += 1
+        def observador():
+            for minuto in range(HORIZONTE_MIN):
+                # se mira un instante después del minuto, cuando ya pasó todo lo de ese minuto
+                yield env.timeout(minuto + 1e-7 - env.now)
+                fv = len(fila_v.items)
+                estado["fila_ventanilla"][minuto] = fv
+                estado["en_ventanilla"][minuto] = cuenta["en_ventanilla"]
+                estado["esperando_puesto"][minuto] = len(fila.items)
+                estado["entre_tomas"][minuto] = cuenta["entre_tomas"]
+                estado["en_puesto"][minuto] = cuenta["en_puesto"]
+                # acompañantes de quien llegó y todavía no se va
+                salida = np.where(p.curva, f2, f1)
+                dentro = (llegada <= minuto) & ~(salida <= minuto)
+                esperan = fv + cuenta["en_ventanilla"] + len(fila.items) + cuenta["entre_tomas"]
+                estado["personas"][minuto] = esperan + acomp[dentro].sum()
 
-    def atender_box(t: float):
-        nonlocal ocupados, seq
-        while cola_b and ocupados < capacidad(t) and libres:
-            _, _, _, i, etapa = heapq.heappop(cola_b)
-            ocupados += 1
-            puesto = libres.pop(0)
-            if etapa == 1:
-                ll1[i] = t; pu1[i] = puesto; dur = p.box1[i]
-            else:
-                ll2[i] = t; pu2[i] = puesto; dur = p.box2[i]
-            if not sin_factor[i]:
-                dur = dur * factores[puesto - 1]
-            heapq.heappush(eventos, (t + dur, seq, FIN_BOX, i * 2 + (etapa - 1))); seq += 1
-            # se guarda el puesto para liberarlo al terminar
-            puestos_en_uso[i * 2 + (etapa - 1)] = puesto
-
-    puestos_en_uso: dict = {}
-    while eventos:
-        t, _, tipo, x = heapq.heappop(eventos)
-        if tipo == LLEGA and etapa_ini[x] > 0:
-            e = etapa_ini[x]
-            prio = {1: 0 if p.urgencia[x] else 2, 2: 1, 3: -1, 4: -1}[e]
-            heapq.heappush(cola_b, (prio, float(orden[x]), seq, x, 2 if e in (2, 4) else 1)); seq += 1
-            atender_box(t)
-        elif tipo == LLEGA:
-            prio = 0 if p.urgencia[x] else 2
-            if n_ventanillas > 0:
-                heapq.heappush(cola_v, (prio, t, seq, x)); seq += 1
-                atender_ventanilla(t)
-            else:
-                llv[x] = t; conf[x] = t
-                heapq.heappush(cola_b, (prio, t, seq, x, 1)); seq += 1
-                atender_box(t)
-        elif tipo == FIN_VENTANILLA:
-            ventanillas_libres += 1
-            conf[x] = t
-            prio = 0 if p.urgencia[x] else 2
-            heapq.heappush(cola_b, (prio, t, seq, x, 1)); seq += 1
-            atender_ventanilla(t)
-            atender_box(t)
-        elif tipo == FIN_BOX:
-            i, etapa = divmod(x, 2)
-            ocupados -= 1
-            libres.append(puestos_en_uso.pop(x)); libres.sort()
-            if etapa == 0:
-                f1[i] = t
-                if p.curva[i]:
-                    heapq.heappush(eventos, (t + ESPERA_CURVA_MIN, seq, VUELVE, i)); seq += 1
-            else:
-                f2[i] = t
-            atender_box(t)
-        elif tipo == VUELVE:
-            # la segunda toma de la curva tiene hora fija: entra con prioridad sobre los normales
-            heapq.heappush(cola_b, (1, t, seq, x, 2)); seq += 1
-            atender_box(t)
-        else:  # CAMBIO de dotación
-            atender_box(t)
-    return Recorrido(llv, conf, ll1, f1, ll2, f2, pu1, pu2)
+        env.process(observador())
+    env.run()
+    return Recorrido(llv, conf, ll1, f1, ll2, f2, pu1, pu2, estado)
 
 
 MINUTOS = np.arange(HORIZONTE_MIN, dtype=float)

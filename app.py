@@ -1,8 +1,11 @@
-"""Prueba de concepto: tiempos de atención y ocupación de la sala de toma de muestras.
+"""Panel de la sala de toma de muestras (prueba de concepto, INF-421).
 
 Ejecutar con:  streamlit run app.py
 """
 from __future__ import annotations
+
+import dataclasses
+import html
 
 import numpy as np
 import pandas as pd
@@ -10,17 +13,66 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from poc import db, vivo
-from poc.config import (FICHA, GRUPOS, HORIZONTE_MIN, JORNADA_MIN, NIVELES, SILLAS, TIPOS, Mundo, Prior, Servicio,
-                        a_hora, etiqueta_franja)
+from poc.avisos import avisos, minutos
+from poc.config import (CATEGORIAS, ESPERA_VENTANILLA_ACEPTABLE, FICHA, GRUPOS, HORIZONTE_MIN, INMUNODEPRIMIDOS,
+                        JORNADA_MIN, N_FRANJAS, NIVELES, PROGRAMAS, SILLAS, TIPOS, Mundo, Prior, Servicio, a_hora,
+                        etiqueta_franja)
+from poc.dotacion import ESPERA_PUESTO_ACEPTABLE, dotacion_necesaria
+from poc.escenarios import NIVELES as NIVELES_ESC
+from poc.escenarios import Escenario, correr, resumir
+from poc.indicadores import clasificar, indicadores_franja
 from poc.pronostico import Estado, capacidad_maxima, estado_puestos, pronosticar
-from poc.recomendacion import evaluar_acciones
+from poc.recomendacion import correr_citas
+from poc.registro import DICCIONARIO, cubre_el_proceso
 from poc.submodelos import Modelo, ModeloDespacho, ModeloLlegadas, ModeloOcupacion
 from poc.validacion import verdad_de_referencia
 
-st.set_page_config(page_title="Sala de toma de muestras", layout="wide")
+st.set_page_config(page_title="Sala de toma de muestras", layout="wide", initial_sidebar_state="expanded")
 
-TINTA, ROJO, GRIS, GRIS_CLARO = "#111111", "#b3261e", "#6b6b6b", "rgba(17,17,17,0.13)"
+TINTA, ROJO, GRIS, GRIS_CLARO, ROJO_CLARO = "#111111", "#b3261e", "#6b6b6b", "rgba(17,17,17,0.12)", "#f6e3e1"
+ESCALA = [[0, "#f7f6f3"], [0.5, "#d9a5a0"], [1, ROJO]]
 DIAS_SEMANA = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+
+st.markdown("""
+<style>
+.block-container {padding-top: 4.2rem; padding-bottom: 3rem; max-width: 1400px;}
+h1, h2, h3 {letter-spacing: -0.01em;}
+.encabezado {display:flex; align-items:flex-end; gap:28px; flex-wrap:wrap; margin-bottom:6px;}
+.encabezado .titulo {font-size:1.9rem; font-weight:800; line-height:1.1;}
+.encabezado .sub {color:#6b6b6b; font-size:.95rem;}
+.reloj {font-size:2.7rem; font-weight:800; font-variant-numeric:tabular-nums; line-height:1;}
+.reloj-et {color:#6b6b6b; font-size:.8rem; text-transform:uppercase; letter-spacing:.06em;}
+.kpis {display:grid; grid-template-columns:repeat(auto-fit, minmax(145px, 1fr)); gap:10px; margin:10px 0 18px;}
+.kpi {background:#fff; border:1px solid #e6e3de; border-radius:10px; padding:12px 14px;}
+.kpi .et {font-size:.76rem; color:#6b6b6b; text-transform:uppercase; letter-spacing:.05em;}
+.kpi .v {font-size:1.9rem; font-weight:800; font-variant-numeric:tabular-nums; line-height:1.15;}
+.kpi .d {font-size:.84rem; color:#444;}
+.kpi.alerta {border-color:#b3261e; background:#fbf1f0;}
+.kpi.alerta .v {color:#b3261e;}
+.aviso {border-left:5px solid #111; background:#fff; border-radius:8px; padding:11px 14px; margin-bottom:9px;
+        border-top:1px solid #ece9e4; border-right:1px solid #ece9e4; border-bottom:1px solid #ece9e4;}
+.aviso.ahora {border-left-color:#b3261e; background:#fbf1f0;}
+.aviso.bien {border-left-color:#9a9a9a;}
+.aviso .n {font-size:.72rem; font-weight:700; letter-spacing:.07em; text-transform:uppercase; color:#6b6b6b;}
+.aviso.ahora .n {color:#b3261e;}
+.aviso .t {font-weight:700; font-size:1.02rem; margin:2px 0 3px;}
+.aviso .d {font-size:.9rem; color:#333;}
+.ticket {border:2px solid #111; border-radius:10px; padding:12px 16px; background:#fff; margin-top:10px;}
+.ticket .num {font-size:1.5rem; font-weight:800;}
+.ticket table {width:100%; margin-top:6px; font-size:.95rem;}
+.ticket td {padding:2px 0;}
+.ticket td.h {text-align:right; font-weight:700; font-variant-numeric:tabular-nums;}
+.ticket .decir {margin-top:8px; padding-top:8px; border-top:1px dashed #bbb; font-size:.92rem;}
+.puesto {font-size:.92rem; line-height:1.35;}
+.puesto .p {font-weight:800; font-size:1.05rem;}
+.puesto .estado-libre {color:#111; font-weight:700;}
+.puesto .estado-ocupado {color:#b3261e; font-weight:700;}
+.puesto .estado-cerrado {color:#9a9a9a; font-weight:700;}
+.nota {color:#6b6b6b; font-size:.85rem;}
+.chip {display:inline-block; padding:1px 8px; border-radius:20px; font-size:.78rem; border:1px solid #ccc; margin-right:4px;}
+.chip.rojo {border-color:#b3261e; color:#b3261e;}
+</style>
+""", unsafe_allow_html=True)
 
 
 # --------------------------------------------------------------------- utilidades
@@ -37,43 +89,53 @@ def hora(x) -> str:
     return a_hora(x) if pd.notna(x) else ""
 
 
-def minutos(x) -> str:
-    return "" if pd.isna(x) else f"{max(0, round(x)):.0f} min"
+def mostrar(fig: go.Figure):
+    fig.update_layout(separators=",.", font=dict(family="Source Sans Pro, sans-serif", color=TINTA))
+    st.plotly_chart(fig, width="stretch")
 
 
 def tabla(df: pd.DataFrame, decimales: int = 1, estilo=None, **kw):
-    """Muestra una tabla con coma decimal."""
     sty = df.style.format(precision=decimales, decimal=",", thousands=".", na_rep="")
     if estilo is not None:
         sty = estilo(sty)
     st.dataframe(sty, hide_index=True, width="stretch", **kw)
 
 
-def colorear_estado(v):
-    return {"Colapso probable": f"color: white; background-color: {ROJO}",
-            "Riesgo": f"color: {ROJO}; font-weight: 600"}.get(v, "")
+def kpis(items: list[tuple]):
+    """items: (etiqueta, valor, detalle, alerta)."""
+    celdas = "".join(
+        f"<div class='kpi{' alerta' if a else ''}'><div class='et'>{html.escape(e)}</div>"
+        f"<div class='v'>{html.escape(str(v))}</div><div class='d'>{html.escape(d)}</div></div>"
+        for e, v, d, a in items)
+    st.markdown(f"<div class='kpis'>{celdas}</div>", unsafe_allow_html=True)
 
 
-def ejes_hora(fig: go.Figure, titulo_y: str, alto: int = 360) -> go.Figure:
+def tarjeta_aviso(a):
+    etiqueta = {"ahora": "Hacer ahora", "pronto": "Prepararse", "bien": "Todo en orden"}[a.nivel]
+    st.markdown(f"<div class='aviso {a.nivel}'><div class='n'>{etiqueta}</div><div class='t'>{html.escape(a.titulo)}</div>"
+                f"<div class='d'>{html.escape(a.detalle)}</div></div>", unsafe_allow_html=True)
+
+
+def ejes_hora(fig: go.Figure, titulo_y: str, alto: int = 330, desde: float = 0) -> go.Figure:
     ticks = list(range(0, HORIZONTE_MIN + 1, 60))
-    fig.update_layout(template="simple_white", height=alto, margin=dict(l=10, r=10, t=40, b=10),
-                      legend=dict(orientation="h", y=1.1, x=0), hovermode="x unified", font=dict(color=TINTA))
-    fig.update_xaxes(tickvals=ticks, ticktext=[a_hora(t) for t in ticks], range=[0, JORNADA_MIN + 30])
-    fig.update_yaxes(title=titulo_y, gridcolor="#e6e6e6", showgrid=True, rangemode="tozero")
+    fig.update_layout(template="simple_white", height=alto, margin=dict(l=10, r=10, t=36, b=10),
+                      legend=dict(orientation="h", y=1.12, x=0), hovermode="x unified", font=dict(color=TINTA))
+    fig.update_xaxes(tickvals=ticks, ticktext=[a_hora(t) for t in ticks], range=[desde, JORNADA_MIN + 20])
+    fig.update_yaxes(title=titulo_y, gridcolor="#ebebeb", showgrid=True, rangemode="tozero")
     return fig
 
 
-def grafico_sala(pr, umbral: float, real=None, pasado=None) -> go.Figure:
+def grafico_sala(pr, umbral: float, pasado=None, real=None, desde: float = 0) -> go.Figure:
     b = pr.banda
     x = np.arange(len(b["p50"]))
     d = int(pr.t0)
     fig = go.Figure()
     fig.add_trace(go.Scatter(x=x[d:], y=b["p90"][d:], line=dict(width=0), showlegend=False, hoverinfo="skip"))
     fig.add_trace(go.Scatter(x=x[d:], y=b["p10"][d:], fill="tonexty", fillcolor=GRIS_CLARO, line=dict(width=0),
-                             name="Rango esperable (80 %)"))
-    fig.add_trace(go.Scatter(x=x[d:], y=b["p50"][d:], line=dict(color=TINTA, width=2.5), name="Pronóstico"))
+                             name="Rango probable (8 de cada 10 días)"))
+    fig.add_trace(go.Scatter(x=x[d:], y=b["p50"][d:], line=dict(color=TINTA, width=2.5), name="Lo más probable"))
     if pasado is not None:
-        fig.add_trace(go.Scatter(x=pasado[0], y=pasado[1], line=dict(color=GRIS, width=2), name="Estimado con el registro"))
+        fig.add_trace(go.Scatter(x=pasado[0], y=pasado[1], line=dict(color=GRIS, width=2), name="Hasta ahora (registro)"))
     if real is not None:
         fig.add_trace(go.Scatter(x=x, y=real[: len(x)], line=dict(color=ROJO, width=1.2, dash="dot"),
                                  name="Lo que pasó (hospital virtual)"))
@@ -83,51 +145,73 @@ def grafico_sala(pr, umbral: float, real=None, pasado=None) -> go.Figure:
                   annotation_text=f"{SILLAS} sillas", annotation_position="bottom left")
     if pr.t0 > 0:
         fig.add_vline(x=pr.t0, line=dict(color=GRIS, width=1))
-    return ejes_hora(fig, "Personas en la sala")
+    return ejes_hora(fig, "Personas en la sala", desde=desde)
 
 
-def grafico_esperas(t: pd.DataFrame) -> go.Figure:
+def grafico_dotacion(tab: pd.DataFrame) -> go.Figure:
     fig = go.Figure()
-    fig.add_trace(go.Bar(x=t["Franja"], y=t["Espera en ventanilla (min)"], name="Espera en ventanilla", marker_color=GRIS))
-    fig.add_trace(go.Bar(x=t["Franja"], y=t["Espera por el puesto (min)"], name="Espera por el puesto", marker_color=TINTA))
-    fig.update_layout(template="simple_white", barmode="stack", height=300, margin=dict(l=10, r=10, t=30, b=10),
+    fig.add_trace(go.Bar(x=tab["Franja"], y=tab["Puestos planificados"], name="Puestos planificados", marker_color="#cfcac3"))
+    fig.add_trace(go.Bar(x=tab["Franja"], y=tab["Puestos necesarios"], name="Puestos necesarios", marker_color=TINTA))
+    fig.add_trace(go.Scatter(x=tab["Franja"], y=tab["Recepción necesaria"], name="Recepción necesaria",
+                             mode="lines+markers", line=dict(color=ROJO, width=2.5)))
+    fig.add_trace(go.Scatter(x=tab["Franja"], y=tab["Recepción planificada"], name="Recepción planificada",
+                             mode="lines", line=dict(color=ROJO, width=1.5, dash="dot")))
+    fig.update_layout(template="simple_white", barmode="group", height=330, margin=dict(l=10, r=10, t=36, b=10),
+                      legend=dict(orientation="h", y=1.14, x=0), yaxis_title="Personas")
+    fig.update_xaxes(tickangle=-45)
+    return fig
+
+
+def mapa_calor(t: pd.DataFrame) -> go.Figure:
+    filas = {"Uso de los puestos (%)": 100 * t["Uso de puestos"],
+             "Personas en la sala / 14 sillas (%)": 100 * t["Personas en la sala (prom.)"] / SILLAS}
+    z = np.vstack([v.to_numpy(float) for v in filas.values()])
+    fig = go.Figure(go.Heatmap(z=z, x=t["Franja"], y=list(filas), colorscale=ESCALA, zmin=0, zmax=130,
+                               text=np.round(z).astype(int), texttemplate="%{text}", colorbar=dict(title="%")))
+    fig.update_layout(template="simple_white", height=210, margin=dict(l=10, r=10, t=10, b=10))
+    fig.update_xaxes(tickangle=-45)
+    return fig
+
+
+def grafico_esperas(t: pd.DataFrame, a: str = "Llegada a ventanilla", b: str = "Ventanilla al puesto") -> go.Figure:
+    fig = go.Figure()
+    fig.add_trace(go.Bar(x=t["Franja"], y=t[a], name="Hasta la ventanilla", marker_color=GRIS))
+    fig.add_trace(go.Bar(x=t["Franja"], y=t[b], name="De la ventanilla al puesto", marker_color=TINTA))
+    fig.update_layout(template="simple_white", barmode="stack", height=290, margin=dict(l=10, r=10, t=30, b=10),
                       legend=dict(orientation="h", y=1.15, x=0), yaxis_title="Minutos (promedio)")
     fig.update_xaxes(tickangle=-45)
     return fig
 
 
-def tabla_franjas(t: pd.DataFrame, desde: int = 0):
-    t = t.iloc[desde:].copy()
-    for c in ["Capacidad (pac/h)", "Personas máx. (mediana)", "Personas máx. (P90)"]:
-        t[c] = t[c].astype(int)
-    for c in ["Uso de puestos (%)", "Uso de ventanillas (%)"]:
-        t[c] = t[c].round(0).astype(int).astype(str) + " %"
-    for c in ["Prob. sala llena", "Prob. de colapso"]:
-        t[c] = (100 * t[c]).round(0).astype(int).astype(str) + " %"
-    tabla(t, estilo=lambda s: s.map(colorear_estado, subset=["Estado"]))
-
-
-def tabla_acciones(acciones: pd.DataFrame, movidas: pd.DataFrame):
-    a = acciones.copy()
-    for c in ["Uso de puestos en el peak (%)"]:
-        a[c] = a[c].round(0).astype(int).astype(str) + " %"
-    tabla(a, decimales=0)
-    if len(movidas):
-        st.markdown("**Citas que convendría correr** (avisar al paciente antes de que salga de su casa):")
-        tabla(movidas.drop(columns="id_agenda"))
+GLOSARIO = [
+    ("Cerca de las 9:31", "Es la hora más probable. El sistema simula el resto del día muchas veces con lo anotado y la "
+                          "agenda; la mitad de las veces pasa antes y la otra mitad después."),
+    ("Entre 9:26 y 9:40", "En 8 de cada 10 simulaciones la hora cae dentro de ese rango. Si el rango es ancho, hay más "
+                          "incertidumbre (por ejemplo, porque todavía no se sabe cuántos más llegarán)."),
+    ("P90 (percentil 90)", "El tiempo que no supera 9 de cada 10 pacientes. Se usa en vez del promedio porque un promedio "
+                           "de 8 minutos puede esconder a pacientes que esperan 30."),
+    ("Personas necesarias", "La menor cantidad de personas en recepción o en los puestos con la que 9 de cada 10 pacientes "
+                            "que llegan en esa media hora esperan menos que la meta (barra lateral)."),
+    ("Sala llena", f"Las {SILLAS} sillas ocupadas, contando pacientes y acompañantes."),
+    ("Colapso", "El nivel en que el personal marca la sala como colapsada. El sistema lo aprende de esos toques."),
+    ("Personas en la sala", "Pacientes que esperan más sus acompañantes. Los acompañantes que anota recepción se usan tal "
+                            "cual; los demás se estiman según la edad y el examen del paciente."),
+    ("Capacidad ociosa", "Personas que sobran en un tramo: la espera igual queda dentro de la meta sin ellas."),
+]
 
 
 # --------------------------------------------------------------------- datos y modelo
 db.asegurar()
 N_HISTORIA = len(db.leer("dias").query("conjunto == 'historia'"))
+FUTUROS = db.leer("dias").query("conjunto == 'futuro'")["fecha"].tolist()
 
 
 def clave_datos() -> tuple:
     dias = db.leer("dias")
-    return tuple(dias.loc[dias["cerrado"] == 1, "fecha"]), len(db.leer("conteos")), len(db.leer("marcas"))
+    return tuple(dias.loc[dias["cerrado"] == 1, "fecha"]), len(db.leer("marcas"))
 
 
-@st.cache_resource(show_spinner="Calibrando los submodelos con el registro...")
+@st.cache_resource(show_spinner="Calibrando el modelo con el registro...")
 def modelo_calibrado(n_historia: int, clave: tuple) -> Modelo:
     d = db.datos_entrenamiento(n_historia)
     if not len(d["agenda"]):
@@ -135,431 +219,753 @@ def modelo_calibrado(n_historia: int, clave: tuple) -> Modelo:
     return Modelo.ajustar(d["agenda"], d["registro"], d["conteos"], d["marcas"])
 
 
-@st.cache_data(show_spinner="Pronosticando el día (cientos de réplicas)...")
-def pronostico_previo(n_historia: int, clave: tuple, fecha: str, servicio: Servicio, replicas: int = 200):
-    return pronosticar(modelo_calibrado(n_historia, clave), db.leer("agenda", fecha), servicio, replicas, semilla=11)
+with st.sidebar:
+    st.markdown("### Sala de toma de muestras")
+    st.caption("Prueba de concepto del Módulo Integrador INF-421. Todos los pacientes son virtuales.")
+    fecha_vivo = st.selectbox("Día de la demostración", FUTUROS, format_func=nombre_dia, key="fecha")
+    st.divider()
+    st.markdown("**Metas de espera** (9 de cada 10 pacientes)")
+    meta_v = st.slider("Hasta que lo llamen a ventanilla (min)", 3, 20, ESPERA_VENTANILLA_ACEPTABLE)
+    meta_p = st.slider("De la ventanilla al puesto (min)", 3, 20, ESPERA_PUESTO_ACEPTABLE)
+    st.divider()
+    n_hist = st.slider("Días de registro con que aprendió el modelo", 0, N_HISTORIA, N_HISTORIA,
+                       help="No hay datos reales: el modelo parte con supuestos y aprende de cada día registrado. "
+                            "Con 0 días usa solo los supuestos iniciales.")
+    modelo = modelo_calibrado(n_hist, clave_datos())
 
 
-futuros = db.leer("dias").query("conjunto == 'futuro'")["fecha"].tolist()
+@st.cache_data(show_spinner="Calculando tiempos y recomendaciones...", max_entries=40)
+def calcular_vivo(fecha: str, t: float, firma: tuple, n_historia: int, mv: int, mp: int, _clave: tuple):
+    mod = modelo_calibrado(n_historia, _clave)
+    agenda = db.leer("agenda", fecha)
+    servicio = db.servicio(fecha)
+    r = vivo.registro(fecha)
+    est = Estado(t0=t, registro=r)
+    pr = pronosticar(mod, agenda, servicio, 30, semilla=5, estado=est)
+    dot = dotacion_necesaria(mod, agenda, servicio, est, mv, mp, replicas=10, horizonte=4)
+    cambia = dot.puestos != servicio.puestos_por_franja() or dot.ventanillas != servicio.ventanillas_por_franja()
+    pr_plan = None
+    if cambia:
+        s2 = dataclasses.replace(servicio, plan_puestos=tuple(dot.puestos), plan_ventanillas=tuple(dot.ventanillas))
+        pr_plan = pronosticar(mod, agenda, s2, 30, semilla=5, estado=est)
+    personas = mod.ocupacion.estimar_personas(r, t) if len(r) else 0.0
+    lista = avisos(dot, pr, pr_plan, r, t, personas, mv, mp)
+    ep = estado_puestos(mod, r, servicio, t)
+    return pr, dot, pr_plan, personas, lista, ep, cambia
 
-st.sidebar.title("Sala de toma de muestras")
-st.sidebar.caption("Prueba de concepto del Módulo Integrador INF-421. Estima los tiempos de cada paciente, "
-                   "agendado o de urgencia, la capacidad de los puestos y la ocupación de la sala.")
-pagina = st.sidebar.radio("Sección", ["Para el personal (en vivo)", "Planificación del día", "Calibración en el tiempo",
-                                      "Validación", "Supuestos, entradas y salidas"])
-st.sidebar.divider()
-n_hist = st.sidebar.slider("Días de registro acumulados", 0, N_HISTORIA, N_HISTORIA,
-                           help="No hay datos reales: el modelo parte con supuestos y se calibra con cada día "
-                                "registrado. Mueve esto para ver cómo pronostica con más o menos días.")
-modelo = modelo_calibrado(n_hist, clave_datos())
-st.sidebar.caption(f"Con {n_hist} días el modelo usa {'solo los supuestos iniciales' if n_hist == 0 else 'lo calibrado con el registro'}. "
-                   "Todos los pacientes son virtuales: no hay datos de pacientes reales.")
+
+def firma_registro(r: pd.DataFrame, servicio: Servicio) -> tuple:
+    tiempos = r[["llegada", "llamado_v", "confirmacion", "llamado1", "fin1", "llamado2", "fin2"]].to_numpy(float)
+    return len(r), float(np.nansum(tiempos)), tuple(servicio.puestos_por_franja()), tuple(servicio.ventanillas_por_franja())
 
 
-# --------------------------------------------------------------------- 1. en vivo
-def pagina_vivo():
-    st.header("Para el personal (en vivo)")
-    st.caption("Lo que el sistema le diría al personal durante el día: cuándo se libera cada puesto, cuánto esperaría "
-               "un paciente que llega ahora, cuántos se alcanzan a atender y a qué hora llamarán a cada uno. Los "
-               "eventos los registran los sistemas que el hospital ya tiene, sin preguntarle nada al paciente.")
-    c1, c2 = st.columns([2, 3])
-    fecha = c1.selectbox("Día de la demostración", futuros, format_func=nombre_dia)
+def donde_esta(v) -> str:
+    curva = v["tipo"] == "Curva de glucosa"
+    if pd.isna(v["llamado_v"]):
+        return "Esperando ventanilla"
+    if pd.isna(v["confirmacion"]):
+        return "En ventanilla"
+    if pd.isna(v["llamado1"]):
+        return "Esperando el puesto"
+    if pd.isna(v["fin1"]):
+        return f"En el puesto {int(v['puesto1'])}"
+    if curva and pd.isna(v["llamado2"]):
+        return "Entre las dos tomas"
+    if curva and pd.isna(v["fin2"]):
+        return f"En el puesto {int(v['puesto2'])} (2.ª toma)"
+    return "Atendido"
+
+
+# --------------------------------------------------------------------- 1. recepción
+def pagina_recepcion():
+    fecha = fecha_vivo
     t = vivo.reloj(fecha)
     cerrado = bool(db.leer("dias", fecha)["cerrado"].iloc[0])
+    c1, c2 = st.columns([4, 5])
+    c1.markdown(f"<div class='encabezado'><div><div class='titulo'>Recepción y sala de espera</div>"
+                f"<div class='sub'>{nombre_dia(fecha)}</div></div>"
+                f"<div><div class='reloj-et'>Hora</div><div class='reloj'>{a_hora(t)}</div></div></div>",
+                unsafe_allow_html=True)
     with c2:
-        st.markdown(f"### Hora del sistema: {a_hora(t)}")
-        b = st.columns(4)
-        if b[0].button("Avanzar 15 min", disabled=cerrado or t >= JORNADA_MIN):
-            vivo.avanzar(fecha, t + 15); st.rerun()
-        if b[1].button("Avanzar 1 hora", disabled=cerrado or t >= JORNADA_MIN):
-            vivo.avanzar(fecha, t + 60); st.rerun()
-        if b[2].button("Cerrar el día", disabled=cerrado, help="Termina el día y lo suma a la calibración"):
+        st.caption("Demostración: los demás pacientes son virtuales y avanzan con el reloj, respondiendo a la "
+                   "dotación que se aplique.")
+        b = st.columns(5)
+        for col, (et, m) in zip(b[:3], [("+5 min", 5), ("+15 min", 15), ("+1 hora", 60)]):
+            if col.button(et, disabled=cerrado or t >= JORNADA_MIN, width="stretch"):
+                vivo.avanzar(fecha, t + m); st.rerun()
+        if b[3].button("Cerrar día", disabled=cerrado, width="stretch", help="Termina el día y lo suma al aprendizaje"):
             vivo.cerrar_dia(fecha); st.cache_resource.clear(); st.cache_data.clear(); st.rerun()
-        if b[3].button("Reiniciar el día"):
-            vivo.reiniciar_dia(fecha); st.cache_resource.clear(); st.cache_data.clear()
-            st.session_state.pop("acciones_vivo", None); st.rerun()
+        if b[4].button("Reiniciar", width="stretch", help="Vuelve a las 8:00 con la dotación original"):
+            vivo.reiniciar_dia(fecha); st.cache_data.clear(); st.session_state.pop("ultimo", None); st.rerun()
     if cerrado:
-        st.info("Este día ya está cerrado y forma parte de la calibración. Reinícialo para repetir la demostración.")
+        st.info("Este día está cerrado y ya forma parte de lo que aprendió el modelo. Usa Reiniciar para repetir la demostración.")
         return
 
     agenda = db.leer("agenda", fecha)
     servicio = db.servicio(fecha)
     r = vivo.registro(fecha)
-    estado = Estado(t0=t, registro=r)
-    pr = pronosticar(modelo, agenda, servicio, 120, semilla=5, estado=estado)
+    pr, dot, pr_plan, personas, lista, ep, cambia = calcular_vivo(fecha, t, firma_registro(r, servicio), n_hist,
+                                                                   meta_v, meta_p, clave_datos())
     ahora = vivo.resumen_ahora(r)
+    k = min(int(t // 30), N_FRANJAS - 1)
+    abiertos_p, abiertas_v = servicio.puestos_por_franja()[k], servicio.ventanillas_por_franja()[k]
+    agend, urg = (pr.sondas.get(x, np.array([np.nan])) for x in ("agendado", "urgencia"))
     mezcla = agenda["tipo"].value_counts(normalize=True).to_dict()
+    at30 = pr.atenciones(t, t + 30)
+    kpis([
+        ("Personas en la sala", f"{coma(personas, 0)}", f"de {SILLAS} sillas, con acompañantes", personas >= SILLAS),
+        ("Esperando ventanilla", ahora["por_ventanilla"], f"{ahora['en_ventanilla']} en ventanilla, {abiertas_v} abiertas", False),
+        ("Esperando el puesto", ahora["esperando_puesto"], f"{ahora['en_puesto']} en los puestos, {abiertos_p} abiertos", False),
+        ("Si llega alguien ahora", f"{coma(np.nanmedian(agend), 0)} min",
+         f"hasta el puesto con hora; urgencia {coma(np.nanmedian(urg), 0)} min", np.nanmedian(agend) > meta_v + meta_p),
+        ("Próximos 30 minutos", f"{int(np.median(at30))}",
+         f"tomas que se alcanzan a hacer (caben {int(capacidad_maxima(modelo, servicio, t, t + 30, mezcla))})", False),
+        ("Atendidos hoy", ahora["atendidos"], "con la toma terminada", False),
+    ])
 
-    m = st.columns(5)
-    m[0].metric("Por pasar a ventanilla", ahora["por_ventanilla"])
-    m[1].metric("Esperando el puesto", ahora["esperando_puesto"])
-    m[2].metric("En los puestos", ahora["en_puesto"])
-    m[3].metric("Atendidos", ahora["atendidos"])
-    m[4].metric("Personas en la sala", coma(modelo.ocupacion.estimar_personas(r, t) if len(r) else 0.0, 0),
-                help="Pacientes esperando más los acompañantes que el modelo espera según edad y examen")
+    izq, der = st.columns([2, 3], gap="large")
+    with izq:
+        panel_anotar(fecha, t, agenda, r, pr)
+    with der:
+        st.markdown("#### Recomendaciones para el personal")
+        for a in lista:
+            tarjeta_aviso(a)
+        if cambia and any(a.aplicar for a in lista):
+            if st.button("Aplicar la dotación recomendada desde ahora", type="primary"):
+                vivo.aplicar_plan(fecha, t, dot.puestos, dot.ventanillas)
+                st.cache_data.clear(); st.toast("Dotación aplicada: el resto del día usa el nuevo plan"); st.rerun()
+        with st.expander("Plan de las próximas 2 horas, franja por franja"):
+            tb = dot.tabla
+            tabla(pd.DataFrame({
+                "Franja": tb["Franja"], "Llegarán": tb["Llegarán (aprox.)"].round(0).astype(int),
+                "Recepción (hay / hace falta)": tb["Recepción planificada"].astype(str) + " / " + tb["Recepción necesaria"].astype(str),
+                "Puestos (hay / hace falta)": tb["Puestos planificados"].astype(str) + " / " + tb["Puestos necesarios"].astype(str),
+                "Espera ventanilla, P90 (con lo que hay)": tb["Espera ventanilla con lo planificado (P90)"],
+                "Espera puesto, P90 (con lo que hay)": tb["Espera puesto con lo planificado (P90)"],
+            }), decimales=0)
+            st.caption("P90: lo que no supera 9 de cada 10 pacientes que llegan en esa franja.")
 
-    st.subheader("Si llega alguien ahora")
-    c = st.columns(4)
-    for col, (clave, nombre) in zip(c[:2], [("agendado", "Paciente agendado"), ("urgencia", "Urgencia")]):
-        e = pr.sondas.get(clave, np.array([np.nan]))
-        col.metric(f"{nombre} que llega ahora", f"{coma(np.nanmedian(e), 0)} min",
-                   help=f"Mediana; en 9 de cada 10 casos, menos de {coma(np.nanpercentile(e, 90), 0)} min")
-        col.caption(f"de espera hasta el puesto; a más tardar unos {coma(np.nanpercentile(e, 90), 0)} min")
-    for col, w in zip(c[2:], (30, 60)):
-        a = pr.atenciones(t, t + w)
-        cap = capacidad_maxima(modelo, servicio, t, t + w, mezcla)
-        col.metric(f"Atenciones en {w} min", f"{int(np.median(a))}",
-                   help="Mediana de las tomas que empezarían en ese plazo")
-        col.caption(f"Entre {int(np.percentile(a, 10))} y {int(np.percentile(a, 90))}; "
-                    f"con los puestos siempre ocupados cabrían {int(cap)}")
+    st.markdown("#### Puestos y ventanillas")
+    panel_puestos(fecha, t, servicio, r, ep, abiertas_v, ahora)
 
-    st.subheader("Puestos")
-    ep = estado_puestos(modelo, r, servicio, t)
-    ep["Velocidad"] = ep["Velocidad"].map(lambda v: f"{'más rápido' if v < 0.97 else 'más lento' if v > 1.03 else 'promedio'} ({coma(v, 2)})")
-    for col in ["Minutos en el puesto", "Se libera en (min)", "A más tardar (min, P90)"]:
-        ep[col] = ep[col].map(lambda v: "" if pd.isna(v) else coma(v, 0))
-    tabla(ep)
+    st.markdown("#### Pacientes en la sala")
+    panel_pacientes(r, pr, t)
 
-    k0 = int(t // 30)
-    prox = pr.tabla.iloc[k0: k0 + 4]
-    criticas = prox[prox["Prob. de colapso"] >= 0.5]
-    if len(criticas):
-        f = criticas.iloc[0]
-        st.error(f"Alerta: colapso probable en la franja {f['Franja']} (probabilidad {int(100 * f['Prob. de colapso'])} %, "
-                 f"hasta {int(f['Personas máx. (P90)'])} personas).")
-    elif (prox["Prob. de colapso"] >= 0.2).any():
-        st.warning("Riesgo de colapso en las próximas dos horas.")
-    else:
-        st.success("Sin riesgo de colapso en las próximas dos horas.")
-    if st.button("¿Qué conviene hacer? (comparar acciones)"):
-        with st.spinner("Probando acciones con el modelo..."):
-            st.session_state["acciones_vivo"] = (fecha, t, *evaluar_acciones(modelo, agenda, servicio, estado, 60)[:2])
-    av = st.session_state.get("acciones_vivo")
-    if av and av[0] == fecha and av[1] == t:
-        tabla_acciones(av[2], av[3])
-    st.plotly_chart(grafico_sala(pr, modelo.ocupacion.umbral, pasado=serie_estimada(r, t)), width="stretch")
-    st.caption("La línea es la mediana minuto a minuto. La probabilidad de colapso mira el máximo de cada franja en cada "
-               "réplica, por eso puede ser alta aunque la mediana quede bajo la línea roja.")
-
-    st.subheader("Pacientes en espera: a qué hora los llamarían")
-    pp = pr.por_paciente.set_index("id")
-    if len(r):
-        esperan = r[r["llamado1"].isna() | ((r["tipo"] == "Curva de glucosa") & r["fin1"].notna() & r["llamado2"].isna())].copy()
-        if len(esperan):
-            esperan["id"] = "v" + esperan["id_visita"].astype(int).astype(str)
-            esperan = esperan.join(pp, on="id", rsuffix="_p")
-            # Ya tuvo la primera toma: espera la segunda de la curva. "llamado2_p" es la columna del
-            # pronóstico (el registro ya trae su propia "llamado2").
-            entre = esperan["llamado1"].notna()
-            esperan["cuando"] = np.where(entre, esperan["llamado2_p"], esperan["llamado"])
-            esperan["tarde"] = np.where(entre, esperan["llamado2_p90"], esperan["llamado_p90"])
-            vista = pd.DataFrame({
-                "Llegó": esperan["llegada"].map(hora), "Grupo": esperan["grupo"], "Examen": esperan["tipo"],
-                "Urgencia": esperan["urgencia"].map({True: "Sí", False: ""}),
-                "Dónde está": np.where(esperan["confirmacion"].isna(), "Ventanilla",
-                                       np.where(esperan["llamado1"].isna(), "Esperando el puesto", "Entre tomas (curva)")),
-                "Lo llamarían a las": esperan["cuando"].map(hora),
-                "A más tardar": esperan["tarde"].map(hora)})
-            tabla(vista)
-        else:
-            st.caption("No hay pacientes esperando.")
-    st.subheader("Próximas citas (hora siguiente)")
-    llegados = set(r["id_agenda"].dropna().astype(int)) if len(r) else set()
-    prox_c = agenda[(agenda["hora_agendada"] >= t) & (agenda["hora_agendada"] < t + 60) & ~agenda["id_agenda"].isin(llegados)].copy()
-    if len(prox_c):
-        prox_c["id"] = "a" + prox_c["id_agenda"].astype(int).astype(str)
-        prox_c = prox_c.join(pp, on="id")
-        tabla(pd.DataFrame({"Cita": prox_c["hora_agendada"].map(hora), "Grupo": prox_c["grupo"], "Examen": prox_c["tipo"],
-                            "Prob. de que venga": (100 * prox_c["prob_llega"].fillna(0)).round(0).astype(int).astype(str) + " %",
-                            "Llegaría a las": prox_c["llegada"].map(hora),
-                            "Lo llamarían a las": prox_c["llamado"].map(hora),
-                            "Espera estimada": prox_c["espera"].map(minutos)}))
-
-    with st.expander("Registrar a mano (cada evento es un clic o lo captura un sistema que ya existe)"):
-        c = st.columns(4)
-        with c[0]:
-            st.markdown("**Tótem**")
-            pendientes = agenda[~agenda["id_agenda"].isin(llegados)]
-            opciones = {int(f.id_agenda): f"{a_hora(f.hora_agendada)} · {f.grupo} · {f.tipo}" for f in pendientes.itertuples()}
-            cita = st.selectbox("Cita", list(opciones), format_func=opciones.get) if opciones else None
-            if st.button("Registrar llegada", disabled=cita is None):
-                vivo.registrar_llegada(fecha, t, agenda, cita); st.rerun()
-            g = st.selectbox("Urgencia sin cita", GRUPOS)
-            if st.button("Registrar urgencia"):
-                vivo.registrar_llegada(fecha, t, agenda, None, g); st.rerun()
-        with c[1]:
-            st.markdown("**Ventanilla**")
-            if st.button("Llamar número a ventanilla"):
-                st.toast(vivo.llamar_ventanilla(fecha, t, servicio.n_ventanillas) or "No hay nadie o las ventanillas están ocupadas"); st.rerun()
-            if st.button("Confirmar cita"):
-                st.toast(vivo.confirmar(fecha, t) or "No hay nadie en ventanilla"); st.rerun()
-        with c[2]:
-            st.markdown("**Puestos**")
-            if st.button("Llamar al siguiente"):
-                st.toast(vivo.llamar_puesto(fecha, t, servicio) or "No hay a quién llamar o no hay puesto libre"); st.rerun()
-            ocupados = sorted(vivo.puestos_ocupados(r)) if len(r) else []
-            p = st.selectbox("Puesto", ocupados) if ocupados else None
-            if st.button("Terminar toma", disabled=p is None):
-                vivo.terminar(fecha, t, int(p)); st.rerun()
-        with c[3]:
-            st.markdown("**Estado de la sala** (un toque)")
-            for nivel, texto in zip(NIVELES, ["Normal", "Llena (sin sillas libres)", "Colapsada"]):
-                if st.button(texto, key=f"marca_{nivel}"):
-                    vivo.marcar_estado(fecha, t, nivel); st.toast("Marca guardada")
-            n = st.number_input("Conteo rápido (opcional)", 0, 80, 0)
+    st.markdown("#### Cómo va a estar la sala")
+    g1, g2 = st.columns([3, 1])
+    with g1:
+        xs = np.arange(0, int(t) + 1, 2)
+        pasado = (xs, np.array([modelo.ocupacion.estimar_personas(r, x) for x in xs])) if len(r) else None
+        mostrar(grafico_sala(pr, modelo.ocupacion.umbral, pasado=pasado))
+    with g2:
+        st.markdown("**¿Cómo está la sala ahora?**")
+        st.caption("Un toque cada media hora. Con estos toques el modelo aprende cuántos acompañantes trae cada tipo de "
+                   "paciente y desde cuántas personas el personal siente la sala colapsada.")
+        for nivel, texto in zip(NIVELES, ["Normal", "Llena (sin sillas libres)", "Colapsada"]):
+            if st.button(texto, key=f"marca_{nivel}", width="stretch"):
+                vivo.marcar_estado(fecha, t, nivel); st.toast("Toque guardado")
+        with st.popover("Conteo o sensor (opcional)", width="stretch"):
+            n = st.number_input("Personas contadas", 0, 120, 0)
             if st.button("Guardar conteo"):
                 vivo.registrar_conteo(fecha, t, int(n)); st.toast("Conteo guardado")
 
+    with st.expander("Qué significa cada número"):
+        for t_, d_ in GLOSARIO:
+            st.markdown(f"**{t_}.** {d_}")
 
-def serie_estimada(r: pd.DataFrame, t: float):
-    xs = np.arange(0, int(t) + 1, 2)
+
+def panel_anotar(fecha, t, agenda, r, pr):
+    st.markdown("#### Anotar a quien llega")
+    tipo_p = st.segmented_control("Paciente", ["Con hora", "Urgencia"], default="Con hora", key="tipo_paciente")
+    llegados = set(r["id_agenda"].dropna().astype(int)) if len(r) else set()
+    id_cita = None
+    grupo = tipo = programa = None
+    if tipo_p == "Urgencia":
+        tipo = st.pills("A qué viene", TIPOS, default="Sangre", key="u_tipo")
+        grupo = st.pills("Edad", GRUPOS, default=GRUPOS[1], key="u_grupo")
+        programa = st.pills("Programa", PROGRAMAS, default=PROGRAMAS[0], key="u_prog")
+    else:
+        pend = agenda[~agenda["id_agenda"].isin(llegados)].copy()
+        pend["dist"] = (pend["hora_agendada"] - t).abs()
+        pend = pend.sort_values("dist").head(25).sort_values("hora_agendada")
+        opciones = {int(f.id_agenda): f"{a_hora(f.hora_agendada)} · {f.tipo} · {f.grupo.split(' (')[0]} · {f.programa}"
+                    for f in pend.itertuples()}
+        id_cita = st.selectbox("Cita (las más cercanas a esta hora)", list(opciones), format_func=opciones.get) if opciones else None
+    acomp = st.segmented_control("Acompañantes que se ven (opcional)", ["0", "1", "2", "3"], key="acomp",
+                                 help="Nunca se le pregunta al paciente. Si no se anota, el sistema lo estima.")
+    ok = (id_cita is not None) if tipo_p != "Urgencia" else all([tipo, grupo, programa])
+    if st.button("Anotar llegada", type="primary", disabled=not ok, width="stretch"):
+        idv, problemas = vivo.anotar_llegada(fecha, t, agenda, id_cita, grupo, tipo, programa,
+                                             int(acomp) if acomp is not None else None)
+        if problemas:
+            st.error(" ".join(problemas))
+        else:
+            st.session_state["ultimo"] = idv
+            st.rerun()
+    ultimo = st.session_state.get("ultimo")
+    if ultimo is not None and len(r) and (r["id_visita"] == ultimo).any():
+        v = r[r["id_visita"] == ultimo].iloc[0]
+        pp = pr.por_paciente.set_index("id")
+        clave = f"v{int(ultimo)}"
+        if clave in pp.index:
+            e = pp.loc[clave]
+            curva = v["tipo"] == "Curva de glucosa"
+            filas = [("Pasa a ventanilla cerca de las", hora(e["ventanilla"]) if pd.isna(v["llamado_v"]) else "ya pasó"),
+                     ("Lo llaman al puesto cerca de las", hora(e["llamado"])),
+                     ("Rango probable", f"{hora(e['llamado_p10'])} a {hora(e['llamado_p90'])}")]
+            if curva:
+                filas.append(("Segunda toma de la curva", hora(e["llamado2"])))
+            filas.append(("Sale cerca de las", hora(e["salida"])))
+            espera = max(0, e["llamado"] - t)
+            filas_html = "".join(f"<tr><td>{a}</td><td class='h'>{b}</td></tr>" for a, b in filas)
+            chips = (f"<span class='chip'>{html.escape(v['tipo'])}</span><span class='chip'>{html.escape(str(v['grupo']).split(' (')[0])}</span>"
+                     f"<span class='chip{' rojo' if v['programa'] in INMUNODEPRIMIDOS else ''}'>{html.escape(str(v['programa']))}</span>")
+            st.markdown(f"<div class='ticket'><div class='num'>Número {int(ultimo)}</div>{chips}<table>{filas_html}</table>"
+                        f"<div class='decir'><b>Qué decirle:</b> “Lo van a llamar en unos {round(espera)} minutos; "
+                        f"debería estar listo cerca de las {hora(e['salida'])}.”</div></div>", unsafe_allow_html=True)
+
+
+def panel_puestos(fecha, t, servicio, r, ep, abiertas_v, ahora):
+    cols = st.columns(4) + st.columns(4)     # dos filas de cuatro tarjetas
+    with cols[0].container(border=True):
+        st.markdown(f"<div class='puesto'><div class='p'>Ventanillas</div>{abiertas_v} abiertas<br>"
+                    f"{ahora['por_ventanilla']} en la fila · {ahora['en_ventanilla']} atendiendo</div>", unsafe_allow_html=True)
+        if st.button("Llamar número", key="llv", width="stretch"):
+            st.toast(vivo.llamar_ventanilla(fecha, t, servicio)); st.rerun()
+        if st.button("Confirmar", key="conf", width="stretch"):
+            st.toast(vivo.confirmar(fecha, t)); st.rerun()
+    for i, (_, f) in enumerate(ep.iterrows()):
+        col = cols[i + 1] if i + 1 < len(cols) else st.columns(1)[0]
+        with col.container(border=True):
+            p = int(f["Puesto"])
+            if f["Estado"] == "Atendiendo":
+                txt = (f"<span class='estado-ocupado'>Atendiendo n.º {int(f['Número'])}</span><br>{html.escape(f['Examen'])}<br>"
+                       f"libre en ~{coma(f['Se libera en (min)'], 0)} min")
+            elif f["Estado"] == "Libre":
+                txt = "<span class='estado-libre'>Libre</span><br>&nbsp;<br>&nbsp;"
+            else:
+                txt = "<span class='estado-cerrado'>Cerrado</span><br>&nbsp;<br>&nbsp;"
+            st.markdown(f"<div class='puesto'><div class='p'>Puesto {p}</div><span class='nota'>{html.escape(f['Funcionaria'])}</span>"
+                        f"<br>{txt}</div>", unsafe_allow_html=True)
+            if f["Estado"] == "Atendiendo":
+                if st.button("Terminó", key=f"fin_{p}", width="stretch"):
+                    st.toast(vivo.terminar(fecha, t, p)); st.rerun()
+            elif f["Estado"] == "Libre":
+                if st.button("Llamar al siguiente", key=f"ll_{p}", width="stretch"):
+                    st.toast(vivo.llamar_puesto(fecha, t, servicio, p)); st.rerun()
+    st.caption("Cada evento es un clic y queda en el registro con su hora. \"Libre en\" es lo más probable según el examen y "
+               "lo que suele demorar esa funcionaria.")
+
+
+def panel_pacientes(r, pr, t):
     if not len(r):
-        return xs, np.zeros(len(xs))
-    return xs, np.array([modelo.ocupacion.estimar_personas(r, x) for x in xs])
-
-
-# --------------------------------------------------------------------- 2. planificación
-def pagina_planificacion():
-    st.header("Planificación del día")
-    st.caption("Antes de que empiece el día, solo con la agenda y el turno: cuántos pacientes vendrán, cuándo se "
-               "llena la sala, dónde se forma la espera y qué recursos hacen falta.")
-    c1, c2, c3, c4 = st.columns([2, 1, 1, 1])
-    fecha = c1.selectbox("Día", futuros, format_func=nombre_dia)
-    base = db.servicio(fecha)
-    pm = c2.number_input("Puestos hasta las 10:00", 1, 7, base.puestos_manana)
-    pt = c3.number_input("Puestos desde las 10:00", 1, 7, base.puestos_tarde)
-    nv = c4.number_input("Ventanillas", 1, 4, base.n_ventanillas)
-    servicio = Servicio(puestos_manana=int(pm), puestos_tarde=int(pt), n_ventanillas=int(nv), tecnologos=base.tecnologos)
-    agenda = db.leer("agenda", fecha)
-    pr = pronostico_previo(n_hist, clave_datos(), fecha, servicio)
-    t = pr.tabla
-    k = pr.franja_pico
-    m = st.columns(4)
-    m[0].metric("Pacientes del día", f"{int(np.median(pr.total_pacientes))}",
-                help=f"{len(agenda)} citas más las urgencias; rango esperable de {int(np.percentile(pr.total_pacientes, 10))} "
-                     f"a {int(np.percentile(pr.total_pacientes, 90))}")
-    m[0].caption(f"{len(agenda)} citas; entre {int(np.percentile(pr.total_pacientes, 10))} y "
-                 f"{int(np.percentile(pr.total_pacientes, 90))} contando urgencias e inasistencias")
-    m[1].metric("Franja de mayor llenado", etiqueta_franja(k))
-    m[2].metric("Peor espera (9 de cada 10 pacientes, menos de)", f"{coma(np.nanmax(t['Espera total P90 (min)']), 0)} min")
-    m[3].metric("Franjas con colapso probable", int((t["Estado"] == "Colapso probable").sum()))
-
-    real = None
-    if st.checkbox("Mostrar lo que pasó en el hospital virtual (solo para la demostración)"):
-        real = db.leer("verdad_personas", fecha).sort_values("minuto")["personas"].to_numpy()
-    st.plotly_chart(grafico_sala(pr, pr.umbral, real), width="stretch")
-    st.markdown("**Dónde se forma la espera**")
-    st.plotly_chart(grafico_esperas(t), width="stretch")
-    pk = t.iloc[:4]
-    donde = "en la ventanilla" if pk["Espera en ventanilla (min)"].mean() > pk["Espera por el puesto (min)"].mean() else "por el puesto"
-    st.caption(f"En el peak (8:00 a 10:00) la espera se forma sobre todo {donde}: uso de ventanillas "
-               f"{coma(pk['Uso de ventanillas (%)'].mean(), 0)} % y de puestos {coma(pk['Uso de puestos (%)'].mean(), 0)} %. "
-               "Es lo que plantea la hipótesis de diagnóstico del informe 2, ahora medible con el registro.")
-    tabla_franjas(t)
-
-    st.subheader("Recursos: qué conviene hacer")
-    st.caption("Se prueba con el mismo modelo qué pasa si se abre otra ventanilla, se habilita un puesto más o se "
-               f"corren hasta 10 citas a la franja holgada más cercana (los exámenes en ayuno no pasan de las 10:30).")
-    if st.button("Comparar acciones", type="primary"):
-        with st.spinner("Probando acciones..."):
-            st.session_state["acciones"] = (fecha, servicio, *evaluar_acciones(modelo, agenda, servicio)[:2])
-    ac = st.session_state.get("acciones")
-    if ac and ac[0] == fecha and ac[1] == servicio:
-        tabla_acciones(ac[2], ac[3])
-
-    st.subheader("Tiempos estimados de cada cita")
+        st.caption("Todavía no llega nadie.")
+        return
+    curva = r["tipo"] == "Curva de glucosa"
+    dentro = r[np.where(curva, r["fin2"].isna(), r["fin1"].isna())].copy()
+    if not len(dentro):
+        st.caption("No hay pacientes en la sala.")
+        return
     pp = pr.por_paciente.set_index("id")
+    dentro["id"] = "v" + dentro["id_visita"].astype(int).astype(str)
+    dentro = dentro.join(pp, on="id", rsuffix="_p")
+    entre = dentro["llamado1"].notna()
+    cuando = np.where(entre, dentro["llamado2_p"], dentro["llamado"])
+    vista = pd.DataFrame({
+        "Número": dentro["id_visita"].astype(int), "Llegó": dentro["llegada"].map(hora),
+        "Examen": dentro["tipo"], "Edad": dentro["grupo"].str.split(" (", regex=False).str[0],
+        "Programa": dentro["programa"], "Con hora": np.where(dentro["urgencia"], "Urgencia", hora_cita(dentro)),
+        "Dónde está": [donde_esta(v) for _, v in dentro.iterrows()],
+        "Lleva": (t - dentro["llegada"]).round(0).astype(int).astype(str) + " min",
+        "Lo llaman cerca de": [("" if pd.notna(v["llamado1"]) and pd.isna(v["fin1"]) else hora(c))
+                               for c, (_, v) in zip(cuando, dentro.iterrows())],
+        "Sale cerca de": dentro["salida"].map(hora),
+    }).sort_values("Número")
+
+    def resaltar(sty):
+        def fila(row):
+            ri = row["Programa"] in INMUNODEPRIMIDOS
+            return [f"color: {ROJO}; font-weight: 600" if (ri and c == "Programa") else "" for c in row.index]
+        return sty.apply(fila, axis=1)
+    tabla(vista, estilo=resaltar, height=min(420, 38 + 35 * len(vista)))
+    st.caption("En rojo, pacientes de Oncología o Trasplante (inmunodeprimidos).")
+
+
+def hora_cita(df):
+    return df["hora_agendada"].map(hora)
+
+
+# --------------------------------------------------------------------- 2. plan del día
+@st.cache_data(show_spinner="Simulando el día con la agenda y el turno...", max_entries=20)
+def plan_del_dia(fecha: str, servicio: Servicio, n_historia: int, mv: int, mp: int, _clave: tuple):
+    mod = modelo_calibrado(n_historia, _clave)
+    agenda = db.leer("agenda", fecha)
+    pr = pronosticar(mod, agenda, servicio, 60, semilla=11)
+    dot = dotacion_necesaria(mod, agenda, servicio, None, mv, mp, replicas=10)
+    s2 = dataclasses.replace(servicio, plan_puestos=tuple(dot.puestos), plan_ventanillas=tuple(dot.ventanillas))
+    pr2 = pronosticar(mod, agenda, s2, 60, semilla=11)
+    return pr, dot, pr2
+
+
+@st.cache_data(show_spinner="Calculando el patrón histórico...")
+def patron_historico(n_historia: int, _clave: tuple) -> pd.DataFrame:
+    mod = modelo_calibrado(n_historia, _clave)
+    d = db.datos_entrenamiento(n_historia)
+    filas = []
+    for fecha, r in d["registro"].groupby("fecha"):
+        medias = mod.ocupacion.medias(r["grupo"].to_numpy(), r["tipo"].to_numpy())
+        acomp = np.where(r["acompanantes"].notna(), r["acompanantes"], medias)
+        t = indicadores_franja(r.reset_index(drop=True), db.servicio(fecha), acomp)
+        t["Día"] = DIAS_SEMANA[pd.Timestamp(fecha).weekday()]
+        filas.append(t)
+    return pd.concat(filas) if filas else pd.DataFrame()
+
+
+def pagina_plan():
+    st.markdown("<div class='encabezado'><div><div class='titulo'>Plan del día</div>"
+                "<div class='sub'>Para la jefatura, antes de abrir: con la agenda y el turno</div></div></div>",
+                unsafe_allow_html=True)
+    c = st.columns([2, 1, 1, 1])
+    fecha = c[0].selectbox("Día", FUTUROS, format_func=nombre_dia, key="fecha_plan")
+    base = db.servicio(fecha)
+    pm = c[1].number_input("Puestos hasta las 10:00", 1, 7, base.puestos_manana)
+    pt = c[2].number_input("Puestos desde las 10:00", 1, 7, base.puestos_tarde)
+    nv = c[3].number_input("Personas en recepción", 1, 3, base.n_ventanillas)
+    servicio = Servicio(puestos_manana=int(pm), puestos_tarde=int(pt), n_ventanillas=int(nv), funcionarias=base.funcionarias)
+    agenda = db.leer("agenda", fecha)
+    pr, dot, pr2 = plan_del_dia(fecha, servicio, n_hist, meta_v, meta_p, clave_datos())
+    t = pr.tabla
+    tb = dot.tabla
+    extra = int((tb["Puestos necesarios"] - tb["Puestos planificados"]).clip(lower=0).max())
+    extra_v = int((tb["Recepción necesaria"] - tb["Recepción planificada"]).clip(lower=0).max())
+    kpis([
+        ("Pacientes del día", int(np.median(pr.total_pacientes)),
+         f"{len(agenda)} citas; entre {int(np.percentile(pr.total_pacientes, 10))} y {int(np.percentile(pr.total_pacientes, 90))} "
+         "con urgencias e inasistencias", False),
+        ("Franja más llena", etiqueta_franja(pr.franja_pico), f"hasta {int(t['Personas máx. (mediana)'].max())} personas", False),
+        ("Espera P90 en la peor franja", f"{coma(np.nanmax(t['Espera total P90 (min)']), 0)} min",
+         "con el turno planificado", np.nanmax(t["Espera total P90 (min)"]) > meta_v + meta_p),
+        ("Refuerzo que hace falta", f"+{extra_v} / +{extra}", "recepción / puestos en el peor tramo", extra + extra_v > 0),
+        ("Franjas con riesgo de colapso", int((t["Estado"] != "Normal").sum()),
+         f"{int((pr2.tabla['Estado'] != 'Normal').sum())} con la dotación recomendada", (t["Estado"] == "Colapso probable").any()),
+    ])
+
+    st.markdown("#### Dotación recomendada por franja")
+    mostrar(grafico_dotacion(tb))
+    lineas = []
+    for nec, hay, que in [("Recepción necesaria", "Recepción planificada", "en recepción"),
+                          ("Puestos necesarios", "Puestos planificados", "en los puestos")]:
+        dif = tb[nec] - tb[hay]
+        if (dif > 0).any():
+            fr = tb.loc[dif > 0, "Franja"]
+            lineas.append(f"- Hace falta reforzar {que} entre las {fr.iloc[0].split('-')[0]} y las {fr.iloc[-1].split('-')[1]} "
+                          f"(hasta {int(tb.loc[dif > 0, nec].max())} personas).")
+        if (dif < 0).sum() >= 2:
+            fr = tb.loc[dif < 0, "Franja"]
+            lineas.append(f"- Sobra capacidad {que} en {int((dif < 0).sum())} franjas, desde las {fr.iloc[0].split('-')[0]}: "
+                          "esas personas pueden apoyar otras tareas.")
+    st.markdown("\n".join(lineas) if lineas else "- El turno planificado alcanza todo el día.")
+    st.caption(f"Meta: 9 de cada 10 pacientes pasan a ventanilla en menos de {meta_v} min y al puesto en menos de {meta_p} min "
+               "(se cambia en la barra lateral).")
+
+    st.markdown("#### Cómo se verá el día (marco metodológico, etapa 3)")
+    st.markdown("**Mapa de calor de la ocupación por franja**")
+    vt = pd.DataFrame({"Franja": t["Franja"], "Uso de puestos": t["Uso de puestos (%)"] / 100,
+                       "Personas en la sala (prom.)": t["Personas máx. (mediana)"]})
+    mostrar(mapa_calor(vt))
+    st.caption("Uso de los puestos: tiempo de punción sobre el tiempo disponible. Sala: personas en el momento más lleno de "
+               "cada franja sobre las 14 sillas. Sobre 100 %, falta espacio.")
+    real = None
+    if st.checkbox("Mostrar lo que pasó en el hospital virtual con el turno original (solo demostración)"):
+        real = db.leer("verdad_personas", fecha).sort_values("minuto")["personas"].to_numpy()
+    mostrar(grafico_sala(pr, pr.umbral, real=real))
+    st.markdown("**Dónde se forma la espera**")
+    mostrar(grafico_esperas(t, "Espera en ventanilla (min)", "Espera por el puesto (min)"))
+
+    st.markdown("#### Citas que conviene correr")
+    st.caption("Si ni con la dotación completa se evita el colapso, el profesor propuso correr algunas horas. Se prueba con el "
+               "modelo y se proponen hasta 10 citas, sin pasar a los exámenes en ayuno de las 10:30 ni a la curva de las 9:30.")
+    if st.button("Buscar citas para correr"):
+        with st.spinner("Probando..."):
+            movidas, _, _ = correr_citas(modelo, agenda, servicio, replicas=40)
+        st.session_state["movidas"] = (fecha, movidas)
+    mv_ = st.session_state.get("movidas")
+    if mv_ and mv_[0] == fecha:
+        if len(mv_[1]):
+            tabla(mv_[1].drop(columns="id_agenda"))
+            st.caption("Avisar al paciente antes de que salga de su casa.")
+        else:
+            st.success("No hace falta correr citas: no hay franjas con colapso probable.")
+
+    st.markdown("#### Tiempos estimados de cada cita")
+    pp = pr2.por_paciente.set_index("id")
     ag = agenda.copy(); ag["id"] = "a" + ag["id_agenda"].astype(int).astype(str)
     ag = ag.join(pp, on="id")
-    tabla(pd.DataFrame({"Cita": ag["hora_agendada"].map(hora), "Grupo": ag["grupo"], "Examen": ag["tipo"],
-                        "Prob. de que venga": (100 * ag["prob_llega"].fillna(0)).round(0).astype(int).astype(str) + " %",
-                        "Llegaría a las": ag["llegada"].map(hora), "Lo llamarían a las": ag["llamado"].map(hora),
-                        "Espera estimada": ag["espera"].map(minutos), "Saldría a las": ag["salida"].map(hora)}),
-          height=320)
+    vista = pd.DataFrame({"Cita": ag["hora_agendada"].map(hora), "Examen": ag["tipo"], "Edad": ag["grupo"],
+                          "Programa": ag["programa"],
+                          "Prob. de que venga": (100 * ag["prob_llega"].fillna(0)).round(0).astype(int).astype(str) + " %",
+                          "Llegaría": ag["llegada"].map(hora), "Lo llamarían": ag["llamado"].map(hora),
+                          "Saldría": ag["salida"].map(hora)})
+    tabla(vista, height=320)
+    st.download_button("Descargar plan y tiempos (CSV)", pd.concat([tb.drop(columns="k"), vista], axis=1).to_csv(index=False).encode("utf-8-sig"),
+                       file_name=f"plan_{fecha}.csv", mime="text/csv")
+    st.caption("Tiempos con la dotación recomendada.")
+
+    st.markdown("#### Patrón histórico por día de la semana y franja")
+    h = patron_historico(n_hist, clave_datos())
+    if len(h):
+        ind = st.segmented_control("Indicador", ["Personas en la sala (prom.)", "Espera P90", "Uso de puestos"],
+                                   default="Personas en la sala (prom.)", key="hist_ind")
+        piv = h.pivot_table(index="Día", columns="Franja", values=ind, aggfunc="mean", sort=False)
+        piv = piv.reindex([d for d in DIAS_SEMANA if d in piv.index])
+        z = piv.to_numpy(float) * (100 if ind == "Uso de puestos" else 1)
+        fig = go.Figure(go.Heatmap(z=z, x=piv.columns, y=piv.index, colorscale=ESCALA,
+                                   text=np.round(z).astype(int), texttemplate="%{text}"))
+        fig.update_layout(template="simple_white", height=260, margin=dict(l=10, r=10, t=10, b=10))
+        mostrar(fig)
+        st.caption("Promedio de los días registrados. Responde a la causa de la dotación ajustada sin respaldo de datos.")
 
 
-# --------------------------------------------------------------------- 3. calibración
-def pagina_calibracion():
-    st.header("Calibración en el tiempo")
-    st.markdown("No hay datos reales del laboratorio. Por eso el modelo **parte con supuestos** (lo declarado por el "
-                "servicio y lo supuesto en el informe 2) y **se calibra solo** con cada día que se registra. Cada "
-                "supuesto vale como unos pocos datos: con pocos días manda el supuesto, con muchos manda lo observado.")
-    st.caption(f"Ahora el modelo usa {n_hist} días de registro (se cambia en la barra lateral). Al lado de cada valor "
-               "está el verdadero del hospital virtual, que el modelo nunca ve, para comprobar que se acerca.")
+# --------------------------------------------------------------------- 3. escenarios
+def pagina_escenarios():
+    from poc.preparar import leer_resumen
+    st.markdown("<div class='encabezado'><div><div class='titulo'>Escenarios</div>"
+                "<div class='sub'>Etapa 4 del marco metodológico (OE4, objetivo específico 4): ¿dónde está el cuello de botella?</div></div></div>",
+                unsafe_allow_html=True)
+    res = leer_resumen()
+    hip = res["hipotesis"]
+    kpis([
+        ("Hipótesis de diagnóstico", "Respaldada" if hip["Hipótesis respaldada"] else "Rechazada",
+         "la sala se satura antes que los puestos", not hip["Hipótesis respaldada"]),
+        ("Se satura la sala desde", f"{coma(hip['Tasa a la que se satura la sala'], 0)} /h", "agendados por hora en el peak", False),
+        ("Se saturan los puestos desde", f"{coma(hip['Tasa a la que se saturan los puestos'], 0)} /h", "uso sobre 85 %", False),
+        ("Ley de Little (informe 2)", "52 /h", "estimación con un acompañante", False),
+        ("Recepción calibrada", f"{coma(res['t_ventanilla'], 2)} min", "por paciente, para reproducir 8 min de espera", False),
+    ])
+    st.caption("Con un acompañante por paciente. El contraste tiene un límite que el marco metodológico declara: como la "
+               "recepción se calibra para reproducir la espera de 8 minutos, la calibración favorece de antemano a la hipótesis. "
+               "Se confirma recién con la demanda real por franja.")
+    b = db.leer("esc_barrido")
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=b["Agendados por hora en el peak"], y=b["Personas en la sala, peor franja (prom.)"],
+                             name="Personas en la sala (peor franja)", line=dict(color=TINTA, width=2.5)))
+    fig.add_trace(go.Scatter(x=b["Agendados por hora en el peak"], y=100 * b["Uso de puestos, peor franja"],
+                             name="Uso de puestos (%)", line=dict(color=ROJO, width=2.5), yaxis="y2"))
+    fig.add_hline(y=SILLAS, line=dict(color=GRIS, dash="dot"), annotation_text="14 sillas")
+    fig.update_layout(template="simple_white", height=330, margin=dict(l=10, r=10, t=30, b=10),
+                      xaxis_title="Agendados por hora en el peak", yaxis_title="Personas",
+                      yaxis2=dict(title="Uso de puestos (%)", overlaying="y", side="right", range=[0, 120]),
+                      legend=dict(orientation="h", y=1.15))
+    mostrar(fig)
+
+    st.markdown("#### Diseño factorial: 81 escenarios, 30 réplicas cada uno")
+    f = db.leer("esc_factorial")
+    c = st.columns(4)
+    filtros = {}
+    for col, (clave, nombre) in zip(c, [("acompanantes", "Acompañantes por paciente"), ("puncion", "Duración de la punción"),
+                                        ("tasa_peak", "Agendados por hora en el peak"), ("urgencias", "Urgencias (% de la demanda)")]):
+        valores = sorted(f[nombre].unique(), key=lambda x: (str(type(x)), x))
+        fmt = (lambda x: f"{round(100 * x)} %") if clave == "urgencias" else (lambda x: coma(x, 1) if isinstance(x, float) else str(x))
+        filtros[nombre] = col.multiselect(nombre, valores, default=valores, format_func=fmt)
+    sel = f.copy()
+    for k, v in filtros.items():
+        sel = sel[sel[k].isin(v)]
+    vista = sel.copy()
+    vista["Urgencias (% de la demanda)"] = (100 * vista["Urgencias (% de la demanda)"]).round(0).astype(int).astype(str) + " %"
+    vista["Uso de puestos, peor franja"] = (100 * vista["Uso de puestos, peor franja"]).round(0).astype(int).astype(str) + " %"
+    for c_ in ["Sala saturada", "Puestos saturados"]:
+        vista[c_] = vista[c_].map({1: "Sí", 0: "No", True: "Sí", False: "No"})
+    tabla(vista.drop(columns=["Escenario"]), height=340)
+    st.download_button("Descargar los 81 escenarios (CSV)", f.to_csv(index=False).encode("utf-8-sig"),
+                       file_name="escenarios.csv", mime="text/csv")
+    piv = f[f["Duración de la punción"] == "5 a 10 min"].pivot_table(
+        index="Acompañantes por paciente", columns="Agendados por hora en el peak",
+        values="Personas en la sala, peor franja (prom.)", aggfunc="mean")
+    fig = go.Figure(go.Heatmap(z=piv.to_numpy(), x=[f"{x} /h" for x in piv.columns], y=[coma(y, 1) for y in piv.index],
+                               colorscale=ESCALA, text=np.round(piv.to_numpy()).astype(int), texttemplate="%{text}"))
+    fig.update_layout(template="simple_white", height=230, margin=dict(l=10, r=10, t=30, b=10),
+                      title=dict(text="Personas en la sala en la peor franja (punción de 5 a 10 min)", font=dict(size=13)),
+                      yaxis_title="Acompañantes por paciente")
+    mostrar(fig)
+    st.caption("Reglas: sala saturada si el promedio de personas de una franja pasa las 14 sillas; puestos saturados sobre "
+               "85 % de uso; capacidad ociosa bajo 50 %.")
+
+    st.markdown("#### Sensibilidad a los supuestos que el servicio no declaró")
+    s = db.leer("esc_sensibilidad")
+    s["Uso de puestos, peor franja"] = (100 * s["Uso de puestos, peor franja"]).round(0).astype(int).astype(str) + " %"
+    tabla(s)
+
+    st.markdown("#### Probar un escenario")
+    with st.form("escenario"):
+        c = st.columns(4)
+        acomp = c[0].select_slider("Acompañantes por paciente", NIVELES_ESC["acompanantes"], value=0.5)
+        punc = c[1].select_slider("Duración de la punción", NIVELES_ESC["puncion"], value="5 a 10 min")
+        tasa = c[2].slider("Agendados por hora en el peak", 30, 80, 52)
+        urg = c[3].slider("Urgencias (% de la demanda)", 0, 30, 10)
+        c = st.columns(3)
+        pm = c[0].slider("Puestos hasta las 10:00", 1, 7, 7)
+        pt = c[1].slider("Puestos desde las 10:00", 1, 7, 5)
+        nv = c[2].slider("Ventanillas", 1, 3, 2)
+        correr_btn = st.form_submit_button("Simular 30 réplicas", type="primary")
+    if correr_btn:
+        e = Escenario(acompanantes=acomp, puncion=punc, tasa_peak=tasa, urgencias=urg / 100, puestos_manana=pm,
+                      puestos_tarde=pt, ventanillas=nv, t_ventanilla=res["t_ventanilla"])
+        with st.spinner("Simulando..."):
+            tablas = correr(e, 30, semilla=123)
+        r = resumir(e, tablas)
+        prom = pd.concat(tablas).groupby("Franja", sort=False).mean(numeric_only=True).reset_index()
+        kpis([("Espera promedio", f"{coma(r['Espera promedio (min)'], 1)} min", "llegada al puesto", False),
+              ("P90 en la peor franja", f"{coma(r['Espera P90 en la peor franja (min)'], 0)} min",
+               f"± {coma(r['IC 95 % del P90 (±min)'], 1)} (intervalo del 95 %)", False),
+              ("Sala", "Saturada" if r["Sala saturada"] else "Bajo las sillas", f"peor franja {coma(r['Personas en la sala, peor franja (prom.)'], 0)} personas", r["Sala saturada"]),
+              ("Puestos", "Saturados" if r["Puestos saturados"] else "Con holgura", f"{r['Franjas con capacidad ociosa']} franjas ociosas", r["Puestos saturados"])])
+        mostrar(mapa_calor(prom))
+        mostrar(grafico_esperas(prom))
+        st.download_button("Descargar resultados (CSV)", prom.to_csv(index=False).encode("utf-8-sig"), "escenario.csv", "text/csv")
+
+
+# --------------------------------------------------------------------- 4. verificación y validación
+def pagina_verificacion():
+    from poc.preparar import leer_resumen
+    st.markdown("<div class='encabezado'><div><div class='titulo'>Verificación y validación</div>"
+                "<div class='sub'>Etapa 5 del marco metodológico (OE5): ¿la herramienta calcula bien y se parece al servicio?</div></div></div>",
+                unsafe_allow_html=True)
+    res = leer_resumen()
+    erl, val = res["erlang"], res["validez"]
+    ext = db.leer("ver_extremos")
+    filas = [
+        ("1. Contra el estado verdadero", f"{coma(100 * res['concordancia'], 1)} % de las franjas concuerdan",
+         "Meta: al menos 95 %", res["concordancia"] >= 0.95),
+        ("2. Ley de Little", f"diferencia máxima {coma(100 * res['little_max'], 1)} %",
+         "L = tasa x espera, en 30 réplicas", res["little_max"] < 0.02),
+        ("3. Erlang C (M/M/7)", f"{coma(erl['Espera en la fila, simulación (min)'], 2)} contra {coma(erl['Espera en la fila, Erlang C (min)'], 2)} min",
+         f"dentro del intervalo de ±{coma(erl['IC 95 % (±min)'], 2)}", erl["Aprobada"]),
+        ("4. Extremos y calidad de datos", f"{int(ext['Aprobada'].sum())} de {len(ext)} pruebas", "automatizadas con pytest", bool(ext["Aprobada"].all())),
+        ("5. Validez aparente", f"espera promedio {coma(val['Espera promedio (min)'], 1)} min",
+         "declarado: 8 min; peak 8:00 a 10:00" + (" (sí)" if val["Peak entre 8:00 y 10:00"] else " (no)"),
+         val["Reproduce los 8 minutos declarados"] and val["Peak entre 8:00 y 10:00"]),
+    ]
+    kpis([(a, "Aprobada" if ok else "No aprobada", f"{b}. {c}", not ok) for a, b, c, ok in filas])
+
+    st.markdown("#### 1. Lo calculado desde el registro contra lo que observó el simulador")
+    st.caption("El módulo de indicadores solo lee el registro; el simulador mira la sala minuto a minuto por su cuenta. Si "
+               "difieren, hay un error de cálculo. Concuerda si el error es de 5 % o menos.")
+    c = db.leer("ver_concordancia")
+    tabla(c.groupby("Indicador").agg(**{"Franjas comparadas": ("Concuerda", "size"), "Concuerdan (%)": ("Concuerda", lambda x: 100 * x.mean()),
+                                         "Error medio": ("Calculado", lambda x: 0)}).drop(columns="Error medio").reset_index())
+    st.markdown("#### 2. Ley de Little")
+    lt = db.leer("ver_little")
+    res_l = lt.drop(columns="Réplica").agg(["mean", "min", "max"])
+    res_l.index = ["Promedio", "Mínimo", "Máximo"]
+    tabla(res_l.reset_index().rename(columns={"index": ""}), decimales=3)
+    st.caption("Pacientes esperando en promedio (L) contra llegadas por minuto por espera promedio. La pequeña diferencia viene "
+               "de que el simulador mira cada minuto y el registro guarda la hora exacta.")
+    st.markdown("#### 3. Modelo analítico")
+    st.markdown(f"Con {coma(erl['Llegadas por minuto'], 1)} llegadas por minuto, 7 puestos y {coma(erl['Minutos de atención (exponencial)'], 1)} "
+                f"minutos de atención exponencial, la fórmula de Erlang C da {coma(erl['Espera en la fila, Erlang C (min)'], 2)} minutos "
+                f"de espera en la fila y la simulación {coma(erl['Espera en la fila, simulación (min)'], 2)} ± {coma(erl['IC 95 % (±min)'], 2)}.")
+    st.markdown("#### 4. Condiciones extremas y calidad de datos")
+    e2 = ext.copy(); e2["Aprobada"] = e2["Aprobada"].map({1: "Sí", 0: "No", True: "Sí", False: "No"})
+    tabla(e2)
+    st.markdown("#### 5. Para revisar con la jefatura")
+    st.markdown(f"- Espera promedio del escenario base: **{coma(val['Espera promedio (min)'], 1)} min** (± {coma(val['IC 95 % (±min)'], 1)}); "
+                "el servicio declaró 8 minutos.\n"
+                f"- Franja con más llegadas: {val['Franja con más llegadas']} (declarado: peak de 8:00 a 10:00).\n"
+                f"- Franjas con la sala sobre las 14 sillas: {val['Franjas con la sala sobre las 14 sillas (promedio)']}; "
+                f"en la peor, {coma(val['Personas en la sala en la peor franja (promedio)'], 0)} personas en promedio.\n"
+                "- En la misma reunión se revisa la pantalla de Recepción, para confirmar que se puede usar sin interrumpir la atención.")
+    st.markdown("#### Registro (OE1): cobertura del proceso")
+    tabla(cubre_el_proceso().assign(Cubierta="Sí"))
+
+
+# --------------------------------------------------------------------- 5. modelo que aprende
+def pagina_aprende():
+    st.markdown("<div class='encabezado'><div><div class='titulo'>El modelo que aprende</div>"
+                "<div class='sub'>Sugerencia del profesor: un modelo que se reentrena con lo que registra y marca el personal</div></div></div>",
+                unsafe_allow_html=True)
+    st.markdown("No hay datos reales del laboratorio. El modelo **parte con supuestos** (lo declarado por el servicio y lo "
+                "supuesto en el informe 2) y **aprende de cada día registrado**: cada supuesto vale como unos pocos datos, así que "
+                "con pocos días manda el supuesto y con muchos manda lo observado. Se separa en los tres submodelos que propuso "
+                "el profesor.")
+    st.caption(f"Ahora usa {n_hist} días (barra lateral). Al lado de cada valor está el verdadero del hospital virtual, que el "
+               "modelo nunca ve, para comprobar que se acerca.")
     prior, mundo = Prior(), Mundo()
     ml, md, mo = modelo.llegadas, modelo.despacho, modelo.ocupacion
     ref = verdad_de_referencia()
+    s = db.leer("validacion_submodelos").set_index("Medida")
+    kpis([
+        ("Hora en que llaman a cada paciente", f"{coma(s.loc['Error en la hora de llamado (min)', 'Calibrado'], 1)} min",
+         f"de error a las 9:00; con solo supuestos, {coma(s.loc['Error en la hora de llamado (min)', 'Solo supuestos'], 1)}", False),
+        ("Atenciones de los próximos 30 y 60 min", f"{coma(100 * s.loc['Atenciones reales dentro del rango', 'Calibrado'], 0)} %",
+         f"dentro del rango; con solo supuestos, {coma(100 * s.loc['Atenciones reales dentro del rango', 'Solo supuestos'], 0)} %", False),
+        ("Minutos en ventanilla", f"{coma(s.loc['Error por atención en ventanilla (min)', 'Calibrado'], 2)} min",
+         f"de error; con solo supuestos, {coma(s.loc['Error por atención en ventanilla (min)', 'Solo supuestos'], 2)}", False),
+        ("Acompañantes por paciente", coma(s.loc["Error en acompañantes por paciente", "Calibrado"], 2),
+         f"de error; con solo supuestos, {coma(s.loc['Error en acompañantes por paciente', 'Solo supuestos'], 2)}", False),
+    ])
+    st.caption("Calibrado con 30 días y probado con 10 días que el modelo no vio.")
 
-    st.subheader("1. Llegadas")
-    filas = []
-    for g in GRUPOS:
-        filas.append({"Grupo": g, "Llegan: supuesto": f"{100 * prior.asistencia:.0f} %",
-                      "Llegan: calibrado": f"{coma(np.mean([100 * ml.asistencia[(g, t)] for t in TIPOS]))} %",
-                      "Llegan: verdad": f"{coma(ref[f'Llegan: {g}'])} %",
-                      "Min. antes: supuesto": -prior.adelanto_media,
-                      "Min. antes: calibrado": -np.mean([ml.adelanto_media[(g, t)] for t in TIPOS]),
-                      "Min. antes: verdad": ref[f"Anticipación: {g}"]})
-    tabla(pd.DataFrame(filas))
-    with st.expander("Detalle por grupo y examen"):
-        tabla(ml.resumen())
-
-    st.subheader("2. Despacho")
-    c1, c2 = st.columns(2)
-    with c1:
-        e = md.resumen_examenes()
-        e.insert(1, "Supuesto", prior.box_media)
-        e.insert(3, "Verdad", [ref[f"Puesto: {t}"] for t in TIPOS])
+    c1, c2, c3 = st.columns(3)
+    with c1.container(border=True):
+        st.markdown("**1. Llegadas**")
+        filas = [{"Edad": g.split(" (")[0], "Llegan": f"{coma(np.mean([100 * ml.asistencia[(g, t)] for t in TIPOS]), 0)} %",
+                  "Verdad": f"{coma(ref[f'Llegan: {g}'], 0)} %",
+                  "Min. antes": coma(-np.mean([ml.adelanto_media[(g, t)] for t in TIPOS]), 0),
+                  "Verdad ": coma(ref[f"Anticipación: {g}"], 0)} for g in GRUPOS]
+        tabla(pd.DataFrame(filas))
+        st.caption(f"Supuesto inicial: llega el {100 * prior.asistencia:.0f} % y {-prior.adelanto_media:.0f} min antes.")
+    with c2.container(border=True):
+        st.markdown("**2. Despacho**")
+        e = md.resumen_examenes()[["Examen", "Minutos en el puesto"]].rename(columns={"Minutos en el puesto": "Minutos"})
+        e["Examen"] = e["Examen"].str.replace("Sangre en ayuno", "Ayuno").str.replace("Curva de glucosa", "Curva")
+        e["Verdad"] = [ref[f"Puesto: {t}"] for t in TIPOS]
         tabla(e, decimales=2)
-        st.markdown(f"Ventanilla: supuesto {coma(prior.ventanilla_media)} min, calibrado {coma(md.ventanilla[0], 2)} min, "
-                    f"verdad {coma(ref['Ventanilla'], 2)} min ({md.n_ventanilla} atenciones observadas).")
-    with c2:
-        g = float(np.exp(np.mean(np.log(list(mundo.velocidad_tm.values())))))
-        tt = md.resumen_tecnologos()
-        tt["Verdad"] = tt["Tecnólogo"].map(lambda k: mundo.velocidad_tm.get(k, np.nan) / g)
+        st.caption(f"Ventanilla: {coma(md.ventanilla[0], 2)} min (verdad {coma(ref['Ventanilla'], 2)}; supuesto "
+                   f"{coma(prior.ventanilla_media, 1)}). También aprende qué tan rápida es cada funcionaria.")
+    with c3.container(border=True):
+        st.markdown("**3. Ocupación física**")
+        a = pd.DataFrame([{"Edad": g.split(" (")[0], **{t.replace("Sangre en ayuno", "Ayuno").replace("Curva de glucosa", "Curva"):
+                                                          mo.acompanantes[(g, t)] for t in TIPOS}} for g in GRUPOS])
+        tabla(a, decimales=2)
+        st.caption(f"Acompañantes por paciente. Umbral de colapso: {coma(mo.umbral, 0)} personas (verdad {coma(mundo.umbral_colapso, 0)}). "
+                   f"Aprende de {mo.n_anotados} acompañantes anotados y {mo.n_marcas} toques del personal.")
+    with st.expander("Funcionarias: qué tan rápida es cada una"):
+        g = float(np.exp(np.mean(np.log(list(mundo.velocidad_func.values())))))
+        tt = md.resumen_funcionarias()
+        tt["Verdad"] = tt["Funcionaria"].map(lambda k: mundo.velocidad_func.get(k, np.nan) / g)
         tabla(tt, decimales=2)
+        st.caption("1 = promedio del equipo; 1,2 = se demora 20 % más. Sirve para estimar cuándo se libera cada puesto, no "
+                   "para evaluar a nadie.")
 
-    st.subheader("3. Ocupación física")
+    st.markdown("#### Cómo aprende con los días")
+    cal = db.leer("calibracion")
+    opciones = {"Error en la hora de llamado (min)": "Error en la hora de llamado (min)",
+                "Error en personas en la sala": "Error de personas en la sala",
+                "Ventanilla (min)": "Ventanilla", "Umbral de colapso (personas)": "Umbral de colapso",
+                "Llegan los adultos mayores (%)": "Llegan: Adulto mayor (65+)"}
+    elegido = st.segmented_control("Ver", list(opciones), default="Error en la hora de llamado (min)", key="cal_ver")
+    col = opciones[elegido or "Error en la hora de llamado (min)"]
+    fig = go.Figure(go.Scatter(x=cal["Días de registro"], y=cal[col], mode="lines+markers", line=dict(color=TINTA, width=2.5)))
+    if col in ref:
+        fig.add_hline(y=ref[col], line=dict(color=ROJO, dash="dash"), annotation_text="Verdad del hospital virtual")
+    fig.update_layout(template="simple_white", height=300, margin=dict(l=10, r=10, t=30, b=10),
+                      xaxis_title="Días de registro", yaxis_title=elegido)
+    mostrar(fig)
+    st.caption("La mayor parte de la mejora llega en las primeras dos semanas de registro.")
+    with st.expander("Detalle de la validación por submodelo"):
+        sub = db.leer("validacion_submodelos")
+        for c_ in ["Solo supuestos", "Calibrado"]:
+            sub[c_] = [f"{coma(100 * v, 0)} %" if ("rango" in m or "Acierto" in m) else coma(v, 2) for v, m in zip(sub[c_], sub["Medida"])]
+        tabla(sub)
+        st.markdown("El total de pacientes del día no se puede acertar mejor que unos ±5: quién falta y cuántas urgencias "
+                    "llegan es azar. El estado de la sala se acierta 9 de cada 10 veces con o sin calibrar, porque pesa más lo "
+                    "que varía el juicio del personal.")
+
+
+# --------------------------------------------------------------------- 6. cómo funciona
+PROFE = [
+    ("28-10, 00:37", "Definir qué va a predecir el modelo: la espera del próximo paciente y la capacidad de la sala",
+     "Recepción: a qué hora llaman y a qué hora sale cada paciente, cuánto espera quien llega ahora y cuántos se atienden en 30 minutos"),
+    ("28-10, 00:53", "Definir de manera tajante los datos de entrada y de salida, y cómo se usa esa salida",
+     "Cada número del panel dice qué hacer con él (Recomendaciones) y abajo están las entradas y salidas de cada submodelo"),
+    ("28-10, 01:51", "Pensarlo como una cañería: flujo de entrada, un bloqueo y un estanque que se llena",
+     "Motor de colas con SimPy: ventanilla y puestos en serie, y la sala de espera como lo que se acumula"),
+    ("28-10, 03:11", "Que el hospital reaccione antes de que la sala colapse",
+     "Avisos con hora: cuándo se llena la sala y cuántas personas hacen falta, antes de que pase"),
+    ("28-10, 04:20", "No confiar en que el paciente diga cuántos acompañantes trae",
+     "Nunca se le pregunta: recepción los anota solo si los ve, y si no, el modelo los estima por edad y examen"),
+    ("28-10, 05:48", "Centrarse en el tiempo del box, que es lo que mejor conoce el hospital",
+     "Submodelo de despacho: minutos por examen y velocidad de cada funcionaria, aprendidos del registro"),
+    ("28-10, 06:41", "Usar valores físicos medibles: las sillas y lo que el personal considera crítico",
+     "Sala llena = 14 sillas; el colapso es lo que marca el personal con un toque"),
+    ("28-10, 08:03", "La salida depende del tipo de examen, las urgencias, el personal presente y lo que demora cada especialista",
+     "Dotación por franja, urgencias con prioridad, curva de glucosa y velocidad de cada funcionaria del turno"),
+    ("28-10, 09:14", "El colapso no se define solo con pacientes: depende de los acompañantes, la edad y el examen",
+     "Submodelo de ocupación física: personas = pacientes + acompañantes según edad y examen"),
+    ("28-10, 12:13", "Cuántos agendados llegan y a qué hora, porque unos llegan antes",
+     "Submodelo de llegadas: asistencia y anticipación por edad y examen"),
+    ("28-10, 12:51", "Poder correr la hora a algunos pacientes cuando se viene un colapso",
+     "Plan del día: citas que conviene correr, respetando el ayuno y la curva"),
+    ("28-10, 11:26", "La hipótesis se comprueba modelando cada elemento del proceso",
+     "Validación de cada submodelo por separado (El modelo que aprende) y del total (Verificación)"),
+    ("18-11, 15:10", "Una prueba de concepto basada en las tareas formuladas",
+     "Este panel sigue las cinco etapas del marco metodológico, una por objetivo específico"),
+    ("18-11, 16:14", "Si registra una persona, debe haber un protocolo",
+     "Un clic por evento, reglas de consistencia al ingresar y el toque cada media hora"),
+    ("18-11, 16:45", "Sensores de ocupación volumétrica si hay recursos",
+     "Entrada opcional: conteo o sensor. Si existe, el modelo aprende más rápido"),
+    ("18-11, 17:34", "Si no, un modelo estadístico que estime el volumen con los pacientes registrados y aprenda cuando el encargado diga que la sala estaba repleta",
+     "Exactamente el submodelo de ocupación: se reentrena con los toques de sala llena o colapsada"),
+    ("18-11, 10:13", "Hablar de alcances y no de limitaciones",
+     "La sección final de esta página se llama Alcances"),
+]
+
+
+def pagina_como():
+    st.markdown("<div class='encabezado'><div><div class='titulo'>Cómo funciona</div>"
+                "<div class='sub'>Qué pidió el profesor, cómo se alinea con el informe y qué significa cada número</div></div></div>",
+                unsafe_allow_html=True)
+    st.markdown("#### Lo que dijo el profesor y cómo lo resuelve el panel")
+    st.caption("Con la hora del audio (28-10: retroalimentación de la presentación del informe 2; 18-11: correcciones al informe).")
+    cols = st.columns(2)
+    for i, (cuando, dijo, quedo) in enumerate(PROFE):
+        with cols[i % 2].container(border=True):
+            st.markdown(f"<span class='chip'>{cuando}</span> <b>{html.escape(dijo)}</b><br>"
+                        f"<span class='nota'>Cómo quedó:</span> {html.escape(quedo)}", unsafe_allow_html=True)
+
+    st.markdown("#### Cómo se alinea con el informe 2")
+    tabla(pd.DataFrame([
+        ("OE1", "Registro de eventos", "Recepción: anotar llegada y un clic por evento, reglas de consistencia", "Recepción"),
+        ("OE2", "Simulador", "Hospital virtual con SimPy, escenario base calibrado a 8 minutos de espera", "Escenarios"),
+        ("OE3", "Indicadores por franja", "Mapa de calor, personas frente a 14 sillas, espera por etapa y P90", "Plan del día"),
+        ("OE4", "Escenarios y contraste de la hipótesis", "81 escenarios con 30 réplicas y sensibilidad", "Escenarios"),
+        ("OE5", "Verificación y validación", "Las cinco pruebas y el protocolo con datos reales", "Verificación"),
+        ("Profesor", "Submodelos que aprenden", "Llegadas, despacho y ocupación física, reentrenados con cada día", "El modelo que aprende"),
+    ], columns=["Objetivo", "Módulo", "Qué hace", "Dónde se ve"]))
+    st.caption("Técnicas y herramientas de la Tabla 6 del marco metodológico: Python, SimPy, SQLite, pandas, NumPy, Streamlit, "
+               "Plotly, SciPy, pytest y Git.")
+
+    st.markdown("#### Qué significa cada número")
+    for t_, d_ in GLOSARIO:
+        st.markdown(f"**{t_}.** {d_}")
+
+    st.markdown("#### Entradas y salidas")
+    fuentes = {"1. Llegadas": "Agenda y anotación de llegada", "2. Despacho": "Clics de ventanilla y puestos, turno del día",
+               "3. Ocupación física": "Registro, acompañantes anotados, toques y, opcional, conteos o un sensor"}
+    for nombre, clase in [("1. Llegadas", ModeloLlegadas), ("2. Despacho", ModeloDespacho), ("3. Ocupación física", ModeloOcupacion)]:
+        with st.container(border=True):
+            c1, c2, c3 = st.columns([2, 2, 1])
+            c1.markdown(f"**{nombre}: entradas**\n" + "\n".join(f"- {e}" for e in clase.ENTRADAS))
+            c2.markdown("**Salidas**\n" + "\n".join(f"- {x}" for x in clase.SALIDAS))
+            c3.markdown(f"**Fuente**\n\n{fuentes[nombre]}")
+
     c1, c2 = st.columns(2)
     with c1:
-        st.markdown("Acompañantes por paciente, calibrado")
-        tabla(mo.resumen().reset_index(), decimales=2)
+        st.markdown("#### Diccionario de datos del registro")
+        tabla(pd.DataFrame(DICCIONARIO, columns=["Campo", "Qué guarda", "Quién lo registra"]))
+        st.caption("Sin nombre, RUT ni datos clínicos: solo un número anónimo.")
     with c2:
-        st.markdown("Verdad del hospital virtual")
-        tabla(pd.DataFrame([{"Grupo": g, **{t: mundo.acompanantes[(g, t)] for t in TIPOS}} for g in GRUPOS]), decimales=2)
-    st.markdown(f"Se aprende de las marcas del personal: **\"llena\" significa 14 sillas ocupadas**, un número físico "
-                f"conocido, y eso fija cuántas personas trae cada paciente; **\"colapsada\"** fija el umbral. Umbral "
-                f"calibrado: {coma(mo.umbral)} personas (supuesto {coma(prior.umbral_colapso, 0)}, verdad "
-                f"{coma(mundo.umbral_colapso, 0)}). Se usaron {mo.n_marcas} marcas y {mo.n_conteos} conteos opcionales.")
+        st.markdown("#### De dónde sale cada supuesto")
+        tabla(pd.DataFrame(FICHA, columns=["Parámetro", "Valor inicial", "Origen", "Cómo se aprende"]))
 
-    st.subheader("Cómo converge")
-    cal = db.leer("calibracion")
-    opciones = {"Ventanilla (min)": "Ventanilla", "Puesto, sangre (min)": "Puesto: Sangre",
-                "Llegan los adultos mayores (%)": "Llegan: Adulto mayor (65+)",
-                "Anticipación de los adultos mayores (min)": "Anticipación: Adulto mayor (65+)",
-                "Umbral de colapso (personas)": "Umbral de colapso"}
-    elegido = st.selectbox("Parámetro", list(opciones))
-    col = opciones[elegido]
-    fig = go.Figure()
-    fig.add_trace(go.Scatter(x=cal["Días de registro"], y=cal[col], mode="lines+markers", line=dict(color=TINTA, width=2.5),
-                             name="Calibrado"))
-    fig.add_hline(y=ref[col], line=dict(color=ROJO, dash="dash"), annotation_text="Verdad del hospital virtual")
-    fig.update_layout(template="simple_white", height=300, margin=dict(l=10, r=10, t=30, b=10),
-                      xaxis_title="Días de registro", yaxis_title=elegido, legend=dict(orientation="h", y=1.15))
-    st.plotly_chart(fig, width="stretch")
-    fig = go.Figure()
-    fig.add_trace(go.Scatter(x=cal["Días de registro"], y=cal["Error en la hora de llamado (min)"], mode="lines+markers",
-                             line=dict(color=TINTA, width=2.5), name="Error en la hora de llamado (min)"))
-    fig.add_trace(go.Scatter(x=cal["Días de registro"], y=cal["Error de personas en la sala"], mode="lines+markers",
-                             line=dict(color=ROJO, width=2, dash="dash"), name="Error en personas en la sala"))
-    fig.update_layout(template="simple_white", height=300, margin=dict(l=10, r=10, t=30, b=10),
-                      xaxis_title="Días de registro", legend=dict(orientation="h", y=1.15))
-    st.plotly_chart(fig, width="stretch")
-    st.caption("Errores medidos en días que el modelo no vio. La mayor parte de la mejora llega en las primeras dos "
-               "semanas de registro.")
-
-
-# --------------------------------------------------------------------- 4. validación
-def pagina_validacion():
-    st.header("Validación")
-    st.markdown("El profesor planteó que la comprobación de la hipótesis está en **poder modelar cada elemento del "
-                "proceso**. Por eso se valida cada submodelo por separado y después el modelo completo. Se calibró con "
-                "30 días y se probó con 10 que el modelo no vio, comparando con lo que pasó en el hospital virtual.")
-    sub = db.leer("validacion_submodelos")
-    s = sub.copy()
-    for c in ["Solo supuestos", "Calibrado"]:
-        s[c] = [f"{coma(100 * v, 0)} %" if ("rango" in med or "Acierto" in med) else coma(v, 2)
-                for v, med in zip(sub[c], sub["Medida"])]
-    tabla(s[["Submodelo", "Medida", "Solo supuestos", "Calibrado"]], height=35 * len(s) + 40)
-    g = sub.set_index("Medida")
+    st.markdown("#### Alcances")
     st.markdown(
-        f"- **Tiempos para el personal.** A las 9:00, la hora en que llamarán a cada paciente de la hora y media siguiente "
-        f"se estima con un error medio de {coma(g.loc['Error en la hora de llamado (min)', 'Calibrado'])} min "
-        f"(con los supuestos iniciales, {coma(g.loc['Error en la hora de llamado (min)', 'Solo supuestos'])} min); ese error "
-        f"incluye no saber a qué hora llegará quien todavía no llega. Las "
-        f"atenciones de los próximos 30 y 60 minutos quedaron dentro del rango el "
-        f"{coma(100 * g.loc['Atenciones reales dentro del rango', 'Calibrado'], 0)} % de las veces.\n"
-        f"- **Despacho.** La ventanilla y los tiempos por examen y tecnólogo son lo que más gana con la calibración.\n"
-        f"- **Llegadas.** El total del día no se puede acertar mejor que unos ±5 pacientes: quién falta y cuántas "
-        f"urgencias llegan es azar. Lo que importa es que el rango sea honesto.\n"
-        f"- **Ocupación física.** Los acompañantes calibrados se acercan a la verdad (error "
-        f"de {coma(g.loc['Error en acompañantes por paciente', 'Solo supuestos'], 2)} a "
-        f"{coma(g.loc['Error en acompañantes por paciente', 'Calibrado'], 2)} por paciente). El estado que marca el personal "
-        f"se acierta en 9 de cada 10 casos con o sin calibrar, porque el ruido de juzgar la sala domina.")
-
-    st.subheader("Modelo completo: personas en la sala y alertas")
-    res = db.leer("validacion_resumen")
-    ver = res.rename(columns={"MAE (personas)": "Error medio (personas)", "Cobertura banda 80%": "Dentro del rango",
-                              "Detectadas": "Avisadas como colapso probable", "Falsas alarmas": "Colapso probable que no ocurrió"})
-    ver["Dentro del rango"] = (100 * ver["Dentro del rango"]).round(0).astype(int).astype(str) + " %"
-    tabla(ver[["Momento", "Modelo", "Error medio (personas)", "Dentro del rango", "Franjas colapsadas",
-               "Avisadas como colapso probable", "Con aviso de riesgo", "Colapso probable que no ocurrió", "Avisos sin colapso"]])
-    st.caption("Una franja cuenta como colapsada si en algún minuto hubo más personas que el umbral verdadero del hospital "
-               "virtual. \"Colapso probable\" es una probabilidad de 50 % o más; \"aviso de riesgo\", de 20 % o más.")
-    st.subheader("Alcance de esta validación")
-    st.markdown("El hospital virtual usa la misma estructura de colas que el modelo, así que esta prueba demuestra que "
-                "el modelo **se calibra bien solo** y que sus estimaciones son útiles si la estructura es correcta. Que "
-                "la estructura represente a la sala real se comprueba recién con el registro del hospital: basta "
-                "reemplazar a los pacientes virtuales por los eventos reales, porque el formato es el mismo.")
+        "- Funciona con los eventos de la pantalla de recepción y de los puestos. Si falta uno, el modelo lo estima.\n"
+        "- Las recomendaciones de dotación y de correr citas son un apoyo: la decisión es de la jefatura.\n"
+        "- Con sensores de ocupación, como sugirió el profesor, la medición de la sala sería automática y el modelo aprendería más rápido.\n"
+        "- Los datos de esta prueba son de un hospital virtual cuyos valores (citas por hora, asistencia, velocidades, "
+        "acompañantes) son inventados para la demostración. Con el registro real se calibran los mismos submodelos sin cambiar el código.\n"
+        "- El hospital virtual usa la misma estructura de colas que el modelo: la prueba muestra que el modelo aprende bien "
+        "y que la herramienta calcula bien, no que la estructura represente a la sala real. Eso se comprueba con el "
+        "protocolo de validación con datos reales (OE5).")
 
 
-# --------------------------------------------------------------------- 5. supuestos, entradas y salidas
-def pagina_supuestos():
-    st.header("Supuestos, entradas y salidas")
-    st.subheader("De dónde sale cada valor y cómo se calibra")
-    tabla(pd.DataFrame(FICHA, columns=["Parámetro", "Valor inicial", "Origen", "Cómo se calibra"]))
-    st.caption("Lo declarado por el servicio queda fijo. Todo lo demás parte de un supuesto y se corrige con el registro.")
-
-    st.subheader("Los tres submodelos")
-    fuentes = {"1. Llegadas": "Agenda y tótem de número de atención",
-               "2. Despacho": "Pantalla de ventanilla, admisión, sistema de llamado al puesto y turno del día",
-               "3. Ocupación física": "Registro, toque de \"sala llena/colapsada\" y, opcional, conteos o un sensor"}
-    for nombre, clase in [("1. Llegadas", ModeloLlegadas), ("2. Despacho", ModeloDespacho),
-                          ("3. Ocupación física", ModeloOcupacion)]:
-        with st.container(border=True):
-            st.markdown(f"#### {nombre}")
-            c1, c2, c3 = st.columns(3)
-            c1.markdown("**Entradas**\n" + "\n".join(f"- {e}" for e in clase.ENTRADAS))
-            c2.markdown("**Salidas**\n" + "\n".join(f"- {x}" for x in clase.SALIDAS))
-            c3.markdown(f"**Fuente del dato**\n\n{fuentes[nombre]}")
-    with st.container(border=True):
-        st.markdown("#### Modelo general (la cañería)")
-        st.markdown("Los pacientes entran según el submodelo de **llegadas**, pasan por la ventanilla y los puestos a la "
-                    "velocidad del submodelo de **despacho**, y lo que se acumula en el camino es la sala de espera, que "
-                    "el submodelo de **ocupación física** traduce en personas. El día se simula cientos de veces y de "
-                    "ahí sale, para cada paciente y cada franja, un valor típico y un rango.")
-        c1, c2 = st.columns(2)
-        c1.markdown("**Entradas**\n- Agenda del día\n- Turno: puestos, tecnólogos y ventanillas\n- Lo registrado hasta ahora")
-        c2.markdown("**Salidas**\n- Hora estimada de llamado y espera de cada paciente, agendado o de urgencia\n"
-                    "- Cuándo se libera cada puesto y cuántos se atienden en 30 o 60 minutos\n"
-                    "- Pacientes del día, franja pico y personas en la sala\n"
-                    "- Probabilidad de sala llena y de colapso por franja\n- Qué acción conviene (ventanilla, puesto o correr citas)")
-
-    st.subheader("Objetivos específicos sugeridos (según la retroalimentación del 28-10)")
-    st.markdown("El profesor criticó que los objetivos eran tareas. Una forma de ordenarlos es un objetivo por submodelo, "
-                "cada uno medible, y la prueba de concepto muestra un avance de cada uno:")
-    tabla(pd.DataFrame([
-        ("OE1", "Modelar la capacidad de despacho (ventanilla y puestos) según examen y tecnólogo",
-         "Error por toma menor que con el supuesto inicial", "Validación: despacho"),
-        ("OE2", "Modelar la ocupación física de la sala según grupo etario y examen",
-         "Estado de la sala acertado en 9 de cada 10 marcas", "Validación: ocupación física"),
-        ("OE3", "Modelar la llegada de los pacientes agendados y de urgencia",
-         "Total del día dentro del rango esperable", "Validación: llegadas"),
-        ("OE4", "Integrar los submodelos para estimar tiempos de cada paciente y avisar antes del colapso",
-         "Hora de llamado con error menor a 10 min; aviso antes de la franja colapsada", "Para el personal (en vivo)"),
-        ("OE5", "Calibrar el modelo con el registro diario y definir la validación con datos reales",
-         "Parámetros que se acercan a la verdad con los días", "Calibración en el tiempo"),
-    ], columns=["Objetivo", "Qué se logra", "Cómo se mide", "Dónde se ve en la prueba"]))
-
-    st.subheader("Alcances")
-    st.markdown(
-        "- Funciona con los eventos que ya registran los sistemas del hospital. Si un evento falta, el modelo lo estima.\n"
-        "- Los acompañantes se estiman con el toque de \"sala llena\" (14 sillas). Con sensores de ocupación volumétrica "
-        "en la sala, como sugirió el profesor, la medición sería automática y el modelo se calibraría más rápido.\n"
-        "- Las citas que propone correr respetan el ayuno y la curva de glucosa; llamar al paciente es decisión del personal.\n"
-        "- Los datos de esta prueba son de un hospital virtual. Con el registro real se calibran los mismos submodelos "
-        "sin cambiar el código.")
-
-
-{"Para el personal (en vivo)": pagina_vivo, "Planificación del día": pagina_planificacion,
- "Calibración en el tiempo": pagina_calibracion, "Validación": pagina_validacion,
- "Supuestos, entradas y salidas": pagina_supuestos}[pagina]()
+pg = st.navigation([
+    st.Page(pagina_recepcion, title="Recepción", url_path="recepcion", default=True),
+    st.Page(pagina_plan, title="Plan del día", url_path="plan"),
+    st.Page(pagina_escenarios, title="Escenarios", url_path="escenarios"),
+    st.Page(pagina_verificacion, title="Verificación", url_path="verificacion"),
+    st.Page(pagina_aprende, title="El modelo que aprende", url_path="aprende"),
+    st.Page(pagina_como, title="Cómo funciona", url_path="como-funciona"),
+], position="top")
+pg.run()

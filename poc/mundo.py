@@ -5,15 +5,17 @@ No hay datos reales del laboratorio, así que se fabrica un hospital virtual con
 calibrarse es lo que tendría el hospital real, sin preguntarle nada al paciente:
 
 - la agenda (hora, grupo etario y tipo de examen de cada cita) y el turno del día;
-- el registro de eventos que ya producen sus sistemas: el tótem entrega el número (llegada),
-  la pantalla llama el número a ventanilla, admisión confirma la cita, el sistema de llamado
-  lleva al paciente a un puesto y la tecnóloga cierra la toma;
+- el registro del panel de recepción: quién llega y a qué viene (examen, edad, programa), el
+  llamado a ventanilla, la confirmación, el llamado al puesto y el término de cada toma.
+  Recepción anota los acompañantes solo cuando alcanza a verlos; nunca se le pregunta al
+  paciente;
 - un toque por hora del personal en una pantalla: sala "normal", "llena" (todas las sillas
   ocupadas) o "colapsada" (gente de pie, la sala no da abasto);
 - opcionalmente, un par de conteos rápidos al día, o la lectura de un sensor de ocupación.
 
-Los acompañantes de cada paciente y las personas en la sala minuto a minuto se guardan
-aparte, como "verdad", y solo se usan para validar.
+Los acompañantes verdaderos de cada paciente y el estado de la sala minuto a minuto (que el
+simulador observa por su cuenta) se guardan aparte, como "verdad", y solo se usan para
+verificar y validar.
 """
 from __future__ import annotations
 
@@ -22,7 +24,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from .config import (GRUPOS, HORA_LIMITE_TIPO, NIVELES, SILLAS, TIPOS, ULTIMA_HORA_AGENDA, Mundo,
+from .config import (GRUPOS, HORA_LIMITE_TIPO, NIVELES, PROGRAMAS, SILLAS, TIPOS, ULTIMA_HORA_AGENDA, Mundo,
                      Servicio)
 from .des import Pacientes, Recorrido, personas_en_sala, simular
 
@@ -47,7 +49,8 @@ def generar_agenda(fecha: pd.Timestamp, m: Mundo, rng: np.random.Generator) -> p
             tipo = TIPOS[rng.choice(3, p=m.mezcla_tipos)]
             if hora > HORA_LIMITE_TIPO[tipo]:
                 tipo = "Sangre"
-            filas.append({"hora_agendada": round(hora, 1), "grupo": grupo, "tipo": tipo})
+            programa = PROGRAMAS[rng.choice(3, p=m.mezcla_programas)]
+            filas.append({"hora_agendada": round(hora, 1), "grupo": grupo, "tipo": tipo, "programa": programa})
     df = pd.DataFrame(filas)
     df.insert(0, "id_agenda", np.arange(1, len(df) + 1))
     df.insert(0, "fecha", fecha.strftime("%Y-%m-%d"))
@@ -60,10 +63,12 @@ class DiaVirtual:
     servicio: Servicio
     agenda: pd.DataFrame
     registro: pd.DataFrame       # lo que ve el hospital
-    acompanantes: np.ndarray     # verdad, por visita
+    acompanantes: np.ndarray     # verdad, por visita (en el orden del registro)
     personas: np.ndarray         # verdad, personas en la sala por minuto
     conteos: pd.DataFrame
     marcas: pd.DataFrame
+    verdad: pd.DataFrame | None = None   # tiempos verdaderos de cada visita (para la demostración en vivo)
+    estado: dict | None = None           # estado verdadero minuto a minuto que observó el simulador
 
 
 def nivel_de(personas: np.ndarray, m: Mundo, rng: np.random.Generator) -> np.ndarray:
@@ -86,9 +91,10 @@ def realizar_dia(agenda: pd.DataFrame, servicio: Servicio, m: Mundo,
     urg = pd.DataFrame({
         "id_agenda": np.nan, "hora_agendada": np.nan,
         "grupo": [GRUPOS[i] for i in rng.choice(3, n_urg, p=(0.05, 0.5, 0.45))],
+        "programa": [PROGRAMAS[i] for i in rng.choice(3, n_urg, p=m.mezcla_programas_urgencia)],
         "tipo": "Sangre"})
     llegada = np.concatenate([llegada, rng.uniform(0, ULTIMA_HORA_AGENDA, n_urg)])
-    vis = pd.concat([vienen[["id_agenda", "hora_agendada", "grupo", "tipo"]], urg], ignore_index=True)
+    vis = pd.concat([vienen[["id_agenda", "hora_agendada", "grupo", "tipo", "programa"]], urg], ignore_index=True)
     vis["urgencia"] = vis["id_agenda"].isna()
 
     n = len(vis)
@@ -101,13 +107,23 @@ def realizar_dia(agenda: pd.DataFrame, servicio: Servicio, m: Mundo,
     curva = (vis["tipo"] == "Curva de glucosa").to_numpy()
     pac = Pacientes(llegada=llegada, curva=curva, urgencia=vis["urgencia"].to_numpy(),
                     ventanilla=lognormal(rng, *m.ventanilla, n), box1=box1, box2=box2)
-    factores = [m.velocidad_tm[tm] for tm in servicio.tecnologos]
-    rec = simular(pac, servicio.puestos_por_franja(), servicio.n_ventanillas, factores)
+    factores = [m.velocidad_func[tm] for tm in servicio.funcionarias]
     medias = np.array([m.acompanantes[(g, t)] for g, t in zip(vis["grupo"], vis["tipo"])])
     acomp = rng.poisson(medias)
-    personas = personas_en_sala(pac, rec, acomp)
+    # El simulador guarda el estado verdadero minuto a minuto, por un camino distinto al del
+    # registro: así se verifica que los indicadores se calculen bien (etapa 5).
+    rec = simular(pac, servicio.puestos_por_franja(), servicio.ventanillas_por_franja(), factores,
+                  monitor=True, acompanantes=acomp)
+    personas = rec.estado["personas"]
 
     registro = armar_registro(fecha, vis, pac, rec, servicio)
+    # Recepción anota los acompañantes solo a veces; nunca se le pregunta al paciente.
+    anota = rng.random(len(registro)) < m.prob_anota_acompanantes
+    orden = registro["id_visita"].to_numpy() - 1
+    registro["acompanantes"] = np.where(anota, acomp[orden], np.nan)
+    verdad = pd.DataFrame({"fecha": fecha, "id_visita": registro["id_visita"].to_numpy(),
+                           "t_ventanilla": pac.ventanilla[orden], "box1": box1[orden], "box2": box2[orden],
+                           "acomp": acomp[orden], "anota": anota})
 
     # La pantalla le pide un toque al personal cada media hora en la mañana y dos en la tarde.
     t_m = np.r_[np.arange(15, 270, 30) + rng.integers(-5, 6, 9), np.sort(rng.choice(np.arange(270, 480), 2, replace=False))]
@@ -115,11 +131,11 @@ def realizar_dia(agenda: pd.DataFrame, servicio: Servicio, m: Mundo,
     t_c = np.sort(rng.choice(np.arange(5, 420), m.conteos_por_dia, replace=False))
     conteos = pd.DataFrame({"fecha": fecha, "minuto": t_c,
                             "personas": np.maximum(0, np.round(personas[t_c] + rng.normal(0, 1, len(t_c))))})
-    return DiaVirtual(fecha, servicio, agenda, registro, acomp, personas, conteos, marcas)
+    return DiaVirtual(fecha, servicio, agenda, registro, acomp[orden], personas, conteos, marcas, verdad, rec.estado)
 
 
 def quien_atendio(puesto: np.ndarray, servicio: Servicio) -> np.ndarray:
-    tm = np.array(servicio.tecnologos, dtype=object)
+    tm = np.array(servicio.funcionarias, dtype=object)
     p = np.asarray(puesto, float)
     return np.where(np.isnan(p), None, tm[np.nan_to_num(p, nan=1).astype(int) - 1])
 
@@ -130,20 +146,20 @@ def armar_registro(fecha: str, vis: pd.DataFrame, pac: Pacientes, rec: Recorrido
         "fecha": fecha, "id_visita": np.arange(1, len(vis) + 1),
         "id_agenda": vis["id_agenda"].to_numpy(), "hora_agendada": vis["hora_agendada"].to_numpy(),
         "grupo": vis["grupo"].to_numpy(), "tipo": vis["tipo"].to_numpy(),
-        "urgencia": vis["urgencia"].to_numpy(),
+        "programa": vis["programa"].to_numpy(), "urgencia": vis["urgencia"].to_numpy(),
         "llegada": pac.llegada, "llamado_v": rec.llamado_v, "confirmacion": rec.confirmacion,
         "llamado1": rec.llamado1, "fin1": rec.fin1, "llamado2": rec.llamado2, "fin2": rec.fin2,
         "puesto1": rec.puesto1, "puesto2": rec.puesto2,
-        "tm1": quien_atendio(rec.puesto1, servicio), "tm2": quien_atendio(rec.puesto2, servicio)})
-    return reg.sort_values("llegada").reset_index(drop=True)
+        "func1": quien_atendio(rec.puesto1, servicio), "func2": quien_atendio(rec.puesto2, servicio)})
+    return reg.sort_values("llegada", kind="stable").reset_index(drop=True)
 
 
 def servicio_del_dia(rng: np.random.Generator, m: Mundo) -> Servicio:
-    """Turno del día: qué tecnólogos están y en qué puesto. A veces falta uno en la mañana."""
-    turno = tuple(str(x) for x in rng.choice(list(m.velocidad_tm), 7, replace=False))
+    """Turno del día: qué funcionarias están y en qué puesto. A veces falta uno en la mañana."""
+    turno = tuple(str(x) for x in rng.choice(list(m.velocidad_func), 7, replace=False))
     if rng.random() < m.prob_falta_personal:
-        return Servicio(puestos_manana=6, tecnologos=turno)
-    return Servicio(tecnologos=turno)
+        return Servicio(puestos_manana=6, funcionarias=turno)
+    return Servicio(funcionarias=turno)
 
 
 def generar_mundo(fechas: list[pd.Timestamp], semilla: int = 2026, m: Mundo | None = None) -> list[DiaVirtual]:

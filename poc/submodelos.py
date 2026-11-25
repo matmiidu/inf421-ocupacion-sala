@@ -3,7 +3,7 @@
 1. Llegadas: de los pacientes agendados, cuántos llegan y a qué hora, según grupo etario y
    tipo de examen; más las urgencias por franja.
 2. Despacho: qué tan rápido se atiende. Minutos en el puesto por tipo de examen, velocidad de
-   cada tecnólogo del turno y minutos en ventanilla.
+   cada funcionaria del turno y minutos en ventanilla.
 3. Ocupación física: cuántas personas ocupa cada paciente en la sala (él más sus acompañantes,
    según grupo y examen) y desde cuántas personas el personal siente la sala colapsada.
 
@@ -44,7 +44,7 @@ class ModeloLlegadas:
     prior: Prior = field(default_factory=Prior)
 
     ENTRADAS = ["Agenda del día: hora, grupo etario y tipo de examen de cada cita",
-                "Historial: qué citas llegaron y a qué hora (número del tótem)",
+                "Historial: qué citas llegaron y a qué hora (anotación de llegada en recepción)",
                 "Historial de urgencias por franja"]
     SALIDAS = ["Probabilidad de que llegue cada paciente agendado",
                "Hora estimada de llegada de cada uno (cuántos minutos antes de su cita)",
@@ -109,18 +109,18 @@ class ModeloLlegadas:
 # ------------------------------------------------------------------ 2. despacho
 @dataclass
 class ModeloDespacho:
-    box: dict = field(default_factory=dict)          # tipo -> (media, desviación) para un TM promedio
-    velocidad: dict = field(default_factory=dict)    # tecnólogo -> factor (1 = promedio, 1,2 = 20% más lento)
-    n_tomas_tm: dict = field(default_factory=dict)
+    box: dict = field(default_factory=dict)          # tipo -> (media, desviación) para una funcionaria promedio
+    velocidad: dict = field(default_factory=dict)    # funcionaria -> factor (1 = promedio, 1,2 = 20% más lento)
+    n_tomas_func: dict = field(default_factory=dict)
     ventanilla: tuple = (3.0, 1.0)
     n_obs: dict = field(default_factory=dict)
     n_ventanilla: int = 0
     prior: Prior = field(default_factory=Prior)
 
-    ENTRADAS = ["Hora de llamado y término de cada toma, y quién la hizo (sistema de llamado)",
-                "Hora en que se llamó el número a ventanilla y hora de confirmación (admisión)",
-                "Turno del día: puestos habilitados, tecnólogo en cada puesto, ventanillas"]
-    SALIDAS = ["Minutos en el puesto por tipo de examen y velocidad de cada tecnólogo",
+    ENTRADAS = ["Hora de llamado y término de cada toma, y quién la hizo (clics del puesto)",
+                "Hora en que se llamó el número a ventanilla y hora de confirmación (clics de ventanilla)",
+                "Turno del día: puestos habilitados, funcionaria en cada puesto, ventanillas"]
+    SALIDAS = ["Minutos en el puesto por tipo de examen y velocidad de cada funcionaria",
                "Minutos en ventanilla",
                "Cuándo se libera cada puesto y cuántos pacientes se alcanzan a atender en un plazo",
                "Espera estimada de cada paciente, agendado o de urgencia"]
@@ -132,14 +132,14 @@ class ModeloDespacho:
         pb = PESO_PRIOR["box"]
         if len(registro):
             tomas = pd.concat([
-                pd.DataFrame({"tipo": registro["tipo"], "tm": registro["tm1"], "d": registro["fin1"] - registro["llamado1"]}),
-                pd.DataFrame({"tipo": registro["tipo"], "tm": registro["tm2"], "d": registro["fin2"] - registro["llamado2"]}),
+                pd.DataFrame({"tipo": registro["tipo"], "tm": registro["func1"], "d": registro["fin1"] - registro["llamado1"]}),
+                pd.DataFrame({"tipo": registro["tipo"], "tm": registro["func2"], "d": registro["fin2"] - registro["llamado2"]}),
             ]).dropna()
             tomas = tomas[tomas["d"].astype(float) > 0].astype({"d": float})
         else:
             tomas = pd.DataFrame({"tipo": pd.Series(dtype=str), "tm": pd.Series(dtype=str), "d": pd.Series(dtype=float)})
-        # log(duración) = log(base del examen) + log(velocidad del tecnólogo). Se ajusta alternando,
-        # y la velocidad de cada tecnólogo se encoge hacia 1 hasta que tenga suficientes tomas.
+        # log(duración) = log(base del examen) + log(velocidad del funcionaria). Se ajusta alternando,
+        # y la velocidad de cada funcionaria se encoge hacia 1 hasta que tenga suficientes tomas.
         f = {tm: 1.0 for tm in tomas["tm"].unique()}
         for _ in range(4):
             ajust = tomas["d"] / tomas["tm"].map(f).astype(float) if len(tomas) else tomas["d"]
@@ -164,7 +164,7 @@ class ModeloDespacho:
                 x = ajust[tomas["tipo"] == t]
                 m.box[t] = (float(_encoger(x.sum(), len(x), prior.box_media, pb)), m.box[t][1])
         m.velocidad = f
-        m.n_tomas_tm = tomas["tm"].value_counts().to_dict() if len(tomas) else {}
+        m.n_tomas_func = tomas["tm"].value_counts().to_dict() if len(tomas) else {}
 
         v = (registro["confirmacion"] - registro["llamado_v"]).dropna().astype(float) if len(registro) else pd.Series(dtype=float)
         v = v[v > 0]
@@ -181,7 +181,7 @@ class ModeloDespacho:
         return rng.lognormal(np.log(media) - s2 / 2, np.sqrt(s2), n)
 
     def duraciones(self, tipos: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-        """Minutos en el puesto para un tecnólogo promedio (el motor aplica la velocidad del puesto)."""
+        """Minutos en el puesto para un funcionaria promedio (el motor aplica la velocidad del puesto)."""
         out = np.empty(len(tipos))
         for t in TIPOS:
             sel = tipos == t
@@ -192,7 +192,7 @@ class ModeloDespacho:
         return self._lognormal(*self.ventanilla, n, rng)
 
     def factores(self, servicio: Servicio) -> list[float]:
-        return [self.velocidad.get(tm, 1.0) for tm in servicio.tecnologos]
+        return [self.velocidad.get(tm, 1.0) for tm in servicio.funcionarias]
 
     def capacidad_hora(self, servicio: Servicio, mezcla: dict) -> np.ndarray:
         """Pacientes por hora que salen de los puestos si nunca les falta trabajo, por franja."""
@@ -204,15 +204,16 @@ class ModeloDespacho:
         return pd.DataFrame([{"Examen": t, "Minutos en el puesto": self.box[t][0], "Desviación": self.box[t][1],
                               "Tomas observadas": self.n_obs[t]} for t in TIPOS])
 
-    def resumen_tecnologos(self) -> pd.DataFrame:
-        filas = [{"Tecnólogo": tm, "Velocidad (1 = promedio)": f, "Tomas observadas": self.n_tomas_tm.get(tm, 0)}
+    def resumen_funcionarias(self) -> pd.DataFrame:
+        filas = [{"Funcionaria": tm, "Velocidad (1 = promedio)": f, "Tomas observadas": self.n_tomas_func.get(tm, 0)}
                  for tm, f in sorted(self.velocidad.items())]
-        return pd.DataFrame(filas, columns=["Tecnólogo", "Velocidad (1 = promedio)", "Tomas observadas"])
+        return pd.DataFrame(filas, columns=["Funcionaria", "Velocidad (1 = promedio)", "Tomas observadas"])
 
 
 # ------------------------------------------------------------------ 3. ocupación física
-def presentes_por_categoria(registro: pd.DataFrame, minuto: float) -> tuple[float, np.ndarray]:
-    """En un minuto dado: pacientes esperando y pacientes en el servicio por grupo y examen.
+def presentes_por_categoria(registro: pd.DataFrame, minuto: float) -> tuple[float, np.ndarray, float]:
+    """En un minuto dado: pacientes esperando, pacientes en el servicio por grupo y examen cuyos
+    acompañantes no se anotaron, y acompañantes anotados de los que están en el servicio.
 
     Un paciente cuenta como "en el servicio" desde que llega hasta que se va: sus acompañantes
     lo esperan en la sala todo ese tiempo.
@@ -226,9 +227,11 @@ def presentes_por_categoria(registro: pd.DataFrame, minuto: float) -> tuple[floa
     esperando = ((llegada <= minuto) & (minuto < r["llamado1"].astype(float).fillna(np.inf).to_numpy())).sum() + \
                 ((fin1 <= minuto) & (minuto < llamado2)).sum()
     dentro = (llegada <= minuto) & (minuto < salida)
+    anotados = r["acompanantes"].to_numpy(float) if "acompanantes" in r else np.full(len(r), np.nan)
+    sabe = ~np.isnan(anotados)
     g, t = r["grupo"].to_numpy(), r["tipo"].to_numpy()
-    x = np.array([(dentro & (g == gg) & (t == tt)).sum() for gg, tt in CATEGORIAS], float)
-    return float(esperando), x
+    x = np.array([(dentro & ~sabe & (g == gg) & (t == tt)).sum() for gg, tt in CATEGORIAS], float)
+    return float(esperando), x, float(anotados[dentro & sabe].sum())
 
 
 def _diseno() -> np.ndarray:
@@ -252,9 +255,11 @@ class ModeloOcupacion:
     pendiente: float = PENDIENTE                       # qué tan difusa es la frontera entre estados
     n_conteos: int = 0
     n_marcas: int = 0
+    n_anotados: int = 0
     prior: Prior = field(default_factory=Prior)
 
     ENTRADAS = ["Pacientes presentes en cada momento, por grupo etario y examen (del registro)",
+                "Acompañantes que anota recepción cuando los ve (opcional, nunca se le pregunta al paciente)",
                 "Toque del personal: sala normal, llena (sin sillas libres) o colapsada",
                 "Capacidad física: 14 sillas",
                 "Opcional: conteos rápidos o un sensor de ocupación"]
@@ -279,9 +284,19 @@ class ModeloOcupacion:
                 reg = por_fecha.get(f)
                 if reg is None:
                     continue
-                esp, x = presentes_por_categoria(reg, mi)
-                E.append(esp); X.append(x @ D); Y.append(y)
+                esp, x, conocidos = presentes_por_categoria(reg, mi)
+                E.append(esp + conocidos); X.append(x @ D); Y.append(y)
             return np.array(E, float), (np.vstack(X) if X else np.zeros((0, D.shape[1]))), np.array(Y)
+
+        # Acompañantes anotados por recepción: dato directo (conteo de Poisson por paciente).
+        if len(registro) and "acompanantes" in registro:
+            an = registro.dropna(subset=["acompanantes"])
+            idx = {c: j for j, c in enumerate(CATEGORIAS)}
+            Xa = D[[idx[(g, t)] for g, t in zip(an["grupo"], an["tipo"])]] if len(an) else np.zeros((0, D.shape[1]))
+            Ya = an["acompanantes"].to_numpy(float)
+        else:
+            Xa, Ya = np.zeros((0, D.shape[1])), np.zeros(0)
+        m.n_anotados = len(Ya)
 
         Ec, Xc, Yc = armar(conteos, "personas")
         Em, Xm, Ym = armar(marcas, "estado")
@@ -297,6 +312,9 @@ class ModeloOcupacion:
             out += (z[-1] - np.log(PENDIENTE)) ** 2 / (2 * 0.5 ** 2)
             if len(Yc):
                 out += (((Ec + Xc @ th) - Yc) ** 2).sum() / (2 * DESV_CONTEO ** 2)
+            if len(Ya):
+                mu = np.clip(Xa @ th, 1e-6, None)
+                out += (mu - Ya * np.log(mu)).sum()
             if len(Ym):
                 x = Em + Xm @ th
                 s1 = 1 / (1 + np.exp(-(x - SILLAS) / s))
@@ -305,7 +323,7 @@ class ModeloOcupacion:
                 out -= np.log(np.clip(p, 1e-9, 1)).sum()
             return out
 
-        if len(Yc) or len(Ym):
+        if len(Yc) or len(Ym) or len(Ya):
             res = minimize(nll, np.r_[theta0, prior.umbral_colapso, np.log(PENDIENTE)], method="L-BFGS-B",
                            bounds=[(0, 3)] * len(theta0) + [(SILLAS + 1, 60), (np.log(0.5), np.log(6))])
             theta, m.umbral, m.pendiente = res.x[:-2], float(res.x[-2]), float(np.exp(res.x[-1]))
@@ -315,8 +333,9 @@ class ModeloOcupacion:
         return m
 
     def estimar_personas(self, registro_dia: pd.DataFrame, minuto: float) -> float:
-        esperando, x = presentes_por_categoria(registro_dia, minuto)
-        return esperando + float(x @ np.array([self.acompanantes[c] for c in CATEGORIAS]))
+        """Pacientes esperando + acompañantes anotados + los que el modelo espera de los demás."""
+        esperando, x, conocidos = presentes_por_categoria(registro_dia, minuto)
+        return esperando + conocidos + float(x @ np.array([self.acompanantes[c] for c in CATEGORIAS]))
 
     def medias(self, grupos: np.ndarray, tipos: np.ndarray) -> np.ndarray:
         return np.array([self.acompanantes[(g, t)] for g, t in zip(grupos, tipos)])
@@ -355,7 +374,7 @@ class Modelo:
                                ).assign(id_agenda=pd.Series(dtype=float), hora_agendada=pd.Series(dtype=float))
         cols_t = ["id_agenda", "hora_agendada", "llegada", "llamado_v", "confirmacion", "llamado1", "fin1",
                   "llamado2", "fin2"]
-        vacio_r = pd.DataFrame({**{c: pd.Series(dtype=object) for c in ["fecha", "grupo", "tipo", "tm1", "tm2"]},
+        vacio_r = pd.DataFrame({**{c: pd.Series(dtype=object) for c in ["fecha", "grupo", "tipo", "func1", "func2"]},
                                 **{c: pd.Series(dtype=float) for c in cols_t}, "urgencia": pd.Series(dtype=bool)})
         vacio_c = pd.DataFrame({"fecha": pd.Series(dtype=object), "minuto": pd.Series(dtype=float),
                                 "personas": pd.Series(dtype=float)})

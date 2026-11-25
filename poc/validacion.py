@@ -28,7 +28,7 @@ def estado_hasta(registro: pd.DataFrame, t0: float) -> Estado:
     for etapa in (1, 2):
         sin = r[f"llamado{etapa}"].isna()
         r.loc[sin, f"puesto{etapa}"] = np.nan
-        r.loc[sin, f"tm{etapa}"] = None
+        r.loc[sin, f"func{etapa}"] = None
     return Estado(t0=float(t0), registro=r)
 
 
@@ -56,7 +56,7 @@ def validar_llegadas(mod: Modelo, prueba: list[DiaVirtual], replicas: int = 100)
 
 
 def validar_despacho(mod: Modelo, prueba: list[DiaVirtual]) -> dict:
-    """¿Acierta cuánto dura cada toma (según examen y tecnólogo) y cada atención en ventanilla?"""
+    """¿Acierta cuánto dura cada toma (según examen y funcionaria) y cada atención en ventanilla?"""
     md = mod.despacho
     e_box, e_vent = [], []
     for d in prueba:
@@ -64,7 +64,7 @@ def validar_despacho(mod: Modelo, prueba: list[DiaVirtual]) -> dict:
         for etapa in (1, 2):
             dur = (r[f"fin{etapa}"] - r[f"llamado{etapa}"]).to_numpy(float)
             ok = ~np.isnan(dur)
-            pred = np.array([md.box[t][0] * md.velocidad.get(tm, 1.0) for t, tm in zip(r["tipo"], r[f"tm{etapa}"])])
+            pred = np.array([md.box[t][0] * md.velocidad.get(tm, 1.0) for t, tm in zip(r["tipo"], r[f"func{etapa}"])])
             e_box.append(np.abs(pred[ok] - dur[ok]))
         v = (r["confirmacion"] - r["llamado_v"]).to_numpy(float)
         e_vent.append(np.abs(md.ventanilla[0] - v[~np.isnan(v)]))
@@ -186,7 +186,7 @@ def por_submodelo(historia: list[DiaVirtual], prueba: list[DiaVirtual]) -> pd.Da
 def calibracion(dias: list[DiaVirtual], prueba: list[DiaVirtual], tamanos=(0, 1, 2, 3, 5, 7, 10, 15, 20, 25, 30)) -> pd.DataFrame:
     """Cómo se acercan los parámetros a la verdad a medida que se acumulan días de registro."""
     m = Mundo()
-    g = float(np.exp(np.mean(np.log(list(m.velocidad_tm.values())))))
+    g = float(np.exp(np.mean(np.log(list(m.velocidad_func.values())))))
     filas = []
     for n in tamanos:
         mod = entrenar(dias[:n])
@@ -198,7 +198,7 @@ def calibracion(dias: list[DiaVirtual], prueba: list[DiaVirtual], tamanos=(0, 1,
         for t in m.box:
             fila[f"Puesto: {t}"] = md.box[t][0]
         fila["Ventanilla"] = md.ventanilla[0]
-        fila["Error velocidad tecnólogos"] = np.mean([abs(md.velocidad.get(k, 1.0) - v / g) for k, v in m.velocidad_tm.items()])
+        fila["Error velocidad funcionarias"] = np.mean([abs(md.velocidad.get(k, 1.0) - v / g) for k, v in m.velocidad_func.items()])
         fila["Error acompañantes"] = np.mean([abs(mo.acompanantes[c] - v) for c, v in m.acompanantes.items()])
         fila["Umbral de colapso"] = mo.umbral
         fila["Error de personas en la sala"] = np.mean([evaluar_dia(mod, d, 0.0, None, 50)["MAE (personas)"] for d in prueba])
@@ -210,7 +210,7 @@ def calibracion(dias: list[DiaVirtual], prueba: list[DiaVirtual], tamanos=(0, 1,
 def verdad_de_referencia() -> dict:
     """Valores verdaderos del hospital virtual, en las mismas unidades que la calibración."""
     m = Mundo()
-    g = float(np.exp(np.mean(np.log(list(m.velocidad_tm.values())))))
+    g = float(np.exp(np.mean(np.log(list(m.velocidad_func.values())))))
     ref = {}
     for gr in m.asistencia:
         ref[f"Llegan: {gr}"] = 100 * np.mean([m.asistencia[gr] + v for v in m.asistencia_tipo.values()])
