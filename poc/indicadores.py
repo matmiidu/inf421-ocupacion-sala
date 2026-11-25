@@ -4,8 +4,8 @@ Calcula, para cada franja de 30 minutos y solo a partir del registro, los indica
 sección 10.6 del informe 2:
 
 - Uso de los puestos: tiempo total de punción dentro de la franja dividido por el tiempo
-  disponible (puestos activos por 30 minutos). En la franja en que se cierran puestos puede
-  pasar del 100 %, porque terminan la atención en curso.
+  disponible (puestos abiertos por 30 minutos). Cuando se cierra un puesto, la funcionaria
+  termina la atención en curso y ese puesto cuenta como abierto mientras tanto.
 - Personas en la sala de espera: promedio y máximo de pacientes que esperan (antes o después
   de la ventanilla y entre las tomas de la curva) más sus acompañantes, frente a las 14 sillas,
   y los minutos de la franja sobre ese aforo.
@@ -48,16 +48,26 @@ def personas_por_minuto(registro: pd.DataFrame, acompanantes: np.ndarray) -> tup
 
 
 def uso_puestos(registro: pd.DataFrame, puestos: list[int]) -> np.ndarray:
-    """Tiempo de punción dentro de cada franja / (puestos activos x 30 min)."""
+    """Tiempo de punción dentro de cada franja / tiempo de puestos abiertos.
+
+    Cuando se cierra un puesto, la funcionaria termina al paciente que está atendiendo: mientras
+    lo atiende, ese puesto cuenta como abierto. Así el uso nunca pasa de 100 %.
+    """
     a = np.r_[_col(registro, "llamado1"), _col(registro, "llamado2")]
     b = np.r_[_col(registro, "fin1"), _col(registro, "fin2")]
     ok = ~(np.isnan(a) | np.isnan(b))
     a, b = a[ok], b[ok]
-    uso = np.zeros(N_FRANJAS)
-    for k in range(N_FRANJAS):
-        ini, fin = k * DURACION_FRANJA, (k + 1) * DURACION_FRANJA
-        uso[k] = np.clip(np.minimum(b, fin) - np.maximum(a, ini), 0, None).sum()
-    return uso / (np.maximum(np.asarray(puestos, float), 1) * DURACION_FRANJA)
+    m = np.arange(N_FRANJAS * DURACION_FRANJA, dtype=float)
+    ocupados = np.clip(np.minimum(b[:, None], m + 1) - np.maximum(a[:, None], m), 0, None).sum(axis=0)
+    return uso_desde_ocupados(ocupados, puestos)
+
+
+def uso_desde_ocupados(ocupados: np.ndarray, puestos: list[int]) -> np.ndarray:
+    """Uso por franja a partir de los puestos ocupados en cada minuto (registro o simulador)."""
+    ocupados = np.asarray(ocupados, float)[: N_FRANJAS * DURACION_FRANJA].reshape(N_FRANJAS, DURACION_FRANJA)
+    plan = np.maximum(np.asarray(puestos, float), 1)[:, None]
+    abiertos = np.maximum(plan, ocupados)
+    return ocupados.sum(axis=1) / abiertos.sum(axis=1)
 
 
 def indicadores_franja(registro: pd.DataFrame, servicio: Servicio, acompanantes: np.ndarray,
@@ -116,4 +126,4 @@ def resumen_dia(registro: pd.DataFrame) -> dict:
             "Espera P90": float(np.nanpercentile(espera, 90)), "Franja con más llegadas": int(np.argmax(llegadas))}
 
 
-__all__ = ["MINUTOS", "personas_por_minuto", "uso_puestos", "indicadores_franja", "clasificar", "resumen_dia"]
+__all__ = ["MINUTOS", "personas_por_minuto", "uso_puestos", "uso_desde_ocupados", "indicadores_franja", "clasificar", "resumen_dia"]

@@ -8,7 +8,7 @@ from poc.config import NIVELES, TIPOS, Mundo, Servicio
 from poc.des import Pacientes, personas_en_sala, simular
 from poc.dotacion import dotacion_necesaria
 from poc.escenarios import Escenario, _registro, generar_dia
-from poc.indicadores import indicadores_franja, personas_por_minuto
+from poc.indicadores import indicadores_franja, personas_por_minuto, uso_puestos
 from poc.mundo import generar_mundo
 from poc.pronostico import capacidad_maxima, estado_puestos, pronosticar
 from poc.recomendacion import correr_citas, evaluar_acciones
@@ -72,6 +72,16 @@ def test_ventanillas_por_franja():
 def test_el_puesto_que_cierra_termina_la_atencion_en_curso():
     rec = simular(_pacientes([115, 116, 117], box=10), [2] * 4 + [1] * 13, n_ventanillas=0)
     assert np.allclose(rec.llamado1, [115, 116, 125])     # a las 10:00 queda un puesto: el tercero espera
+
+
+def test_el_uso_de_puestos_no_pasa_de_100_al_cerrar_puestos():
+    # 7 atenciones que empiezan a las 9:55 y terminan a las 10:10, cuando el plan baja a 5 puestos
+    r = pd.DataFrame({"llamado1": [115.0] * 7, "fin1": [130.0] * 7,
+                      "llamado2": [np.nan] * 7, "fin2": [np.nan] * 7})
+    plan = [7] * 4 + [5] * 13
+    uso = uso_puestos(r, plan)
+    assert uso.max() <= 1.0
+    assert uso[4] == pytest.approx(70 / (7 * 10 + 5 * 20))
 
 
 def test_personas_incluye_acompanantes():

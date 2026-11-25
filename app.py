@@ -140,9 +140,9 @@ def grafico_sala(pr, umbral: float, pasado=None, real=None, desde: float = 0) ->
         fig.add_trace(go.Scatter(x=x, y=real[: len(x)], line=dict(color=ROJO, width=1.2, dash="dot"),
                                  name="Lo que pasó (hospital virtual)"))
     fig.add_hline(y=umbral, line=dict(color=ROJO, width=1.5, dash="dash"),
-                  annotation_text=f"Colapso ({coma(umbral, 0)} personas)", annotation_position="top left")
+                  annotation_text=f"Colapso ({coma(umbral, 0)} personas)", annotation_position="top right")
     fig.add_hline(y=SILLAS, line=dict(color=GRIS, width=1, dash="dot"),
-                  annotation_text=f"{SILLAS} sillas", annotation_position="bottom left")
+                  annotation_text=f"{SILLAS} sillas", annotation_position="bottom right")
     if pr.t0 > 0:
         fig.add_vline(x=pr.t0, line=dict(color=GRIS, width=1))
     return ejes_hora(fig, "Personas en la sala", desde=desde)
@@ -407,22 +407,40 @@ def panel_anotar(fecha, t, agenda, r, pr):
         v = r[r["id_visita"] == ultimo].iloc[0]
         pp = pr.por_paciente.set_index("id")
         clave = f"v{int(ultimo)}"
-        if clave in pp.index:
-            e = pp.loc[clave]
-            curva = v["tipo"] == "Curva de glucosa"
-            filas = [("Pasa a ventanilla cerca de las", hora(e["ventanilla"]) if pd.isna(v["llamado_v"]) else "ya pasó"),
-                     ("Lo llaman al puesto cerca de las", hora(e["llamado"])),
-                     ("Rango probable", f"{hora(e['llamado_p10'])} a {hora(e['llamado_p90'])}")]
-            if curva:
-                filas.append(("Segunda toma de la curva", hora(e["llamado2"])))
+        curva = v["tipo"] == "Curva de glucosa"
+        fin = v["fin2"] if curva else v["fin1"]
+        e = pp.loc[clave] if clave in pp.index else None
+        if pd.isna(fin) and e is None:
+            return
+        # lo que ya ocurrió se muestra con la hora del registro; lo que falta, con la estimación
+        filas = [("Pasó a ventanilla a las", hora(v["llamado_v"])) if pd.notna(v["llamado_v"])
+                 else ("Pasa a ventanilla cerca de las", hora(e["ventanilla"]))]
+        if pd.notna(v["llamado1"]):
+            filas.append(("Lo llamaron al puesto a las", hora(v["llamado1"])))
+        else:
+            filas += [("Lo llaman al puesto cerca de las", hora(e["llamado"])),
+                      ("Rango probable", f"{hora(e['llamado_p10'])} a {hora(e['llamado_p90'])}")]
+        if curva:
+            filas.append(("Segunda toma de la curva", hora(v["llamado2"]) if pd.notna(v["llamado2"]) else
+                          ("cerca de las " + hora(e["llamado2"]) if e is not None else "")))
+        if pd.notna(fin):
+            filas.append(("Salió a las", hora(fin)))
+            decir = "Ya terminó su toma."
+        else:
             filas.append(("Sale cerca de las", hora(e["salida"])))
-            espera = max(0, e["llamado"] - t)
-            filas_html = "".join(f"<tr><td>{a}</td><td class='h'>{b}</td></tr>" for a, b in filas)
-            chips = (f"<span class='chip'>{html.escape(v['tipo'])}</span><span class='chip'>{html.escape(str(v['grupo']).split(' (')[0])}</span>"
-                     f"<span class='chip{' rojo' if v['programa'] in INMUNODEPRIMIDOS else ''}'>{html.escape(str(v['programa']))}</span>")
-            st.markdown(f"<div class='ticket'><div class='num'>Número {int(ultimo)}</div>{chips}<table>{filas_html}</table>"
-                        f"<div class='decir'><b>Qué decirle:</b> “Lo van a llamar en unos {round(espera)} minutos; "
-                        f"debería estar listo cerca de las {hora(e['salida'])}.”</div></div>", unsafe_allow_html=True)
+            if pd.isna(v["llamado1"]):
+                decir = (f"“Lo van a llamar en unos {max(1, round(e['llamado'] - t))} minutos; "
+                         f"debería estar listo cerca de las {hora(e['salida'])}.”")
+            elif curva and pd.notna(v["fin1"]) and pd.isna(v["llamado2"]):
+                decir = (f"“Su segunda toma es cerca de las {hora(e['llamado2'])}; "
+                         f"debería estar listo cerca de las {hora(e['salida'])}.”")
+            else:
+                decir = "Está en el puesto ahora."
+        filas_html = "".join(f"<tr><td>{a}</td><td class='h'>{b}</td></tr>" for a, b in filas)
+        chips = (f"<span class='chip'>{html.escape(v['tipo'])}</span><span class='chip'>{html.escape(str(v['grupo']).split(' (')[0])}</span>"
+                 f"<span class='chip{' rojo' if v['programa'] in INMUNODEPRIMIDOS else ''}'>{html.escape(str(v['programa']))}</span>")
+        st.markdown(f"<div class='ticket'><div class='num'>Número {int(ultimo)}</div>{chips}<table>{filas_html}</table>"
+                    f"<div class='decir'><b>Qué decirle:</b> {decir}</div></div>", unsafe_allow_html=True)
 
 
 def panel_puestos(fecha, t, servicio, r, ep, abiertas_v, ahora):
@@ -654,7 +672,8 @@ def pagina_escenarios():
     fig.add_hline(y=SILLAS, line=dict(color=GRIS, dash="dot"), annotation_text="14 sillas")
     fig.update_layout(template="simple_white", height=330, margin=dict(l=10, r=10, t=30, b=10),
                       xaxis_title="Agendados por hora en el peak", yaxis_title="Personas",
-                      yaxis2=dict(title="Uso de puestos (%)", overlaying="y", side="right", range=[0, 120]),
+                      yaxis2=dict(title="Uso de puestos (%)", overlaying="y", side="right", range=[0, 120],
+                                  tickmode="array", tickvals=[0, 25, 50, 75, 100], showgrid=False),
                       legend=dict(orientation="h", y=1.15))
     mostrar(fig)
 

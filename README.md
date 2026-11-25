@@ -23,7 +23,7 @@ Requiere Python 3.11 o superior.
 pip install -r requirements.txt
 python -m poc.preparar        # crea datos/poc.db y precalcula escenarios, verificación y validación (unos 4 minutos)
 streamlit run app.py          # abre el panel en http://localhost:8501
-python -m pytest              # 26 pruebas automatizadas
+python -m pytest              # 27 pruebas automatizadas
 ```
 
 ## Páginas

@@ -24,7 +24,7 @@ from scipy import stats
 from .config import DURACION_FRANJA, N_FRANJAS, Servicio
 from .des import Pacientes, simular
 from .escenarios import REPLICAS, Escenario, _registro, generar_dia
-from .indicadores import indicadores_franja
+from .indicadores import indicadores_franja, uso_desde_ocupados
 from .registro import revisar
 
 TOL_REL = 0.05
@@ -53,7 +53,7 @@ def contra_estado_verdadero(t_ventanilla: float, replicas: int = REPLICAS) -> pd
             "Pacientes esperando (prom.)": (bloque(est["fila_ventanilla"] + est["en_ventanilla"]
                                                    + est["esperando_puesto"] + est["entre_tomas"]).mean(axis=1), 0.25),
             # el simulador mira cada minuto; el indicador integra el tiempo exacto de cada punción
-            "Uso de puestos": (bloque(est["en_puesto"]).mean(axis=1) / puestos, 0.03),
+            "Uso de puestos": (uso_desde_ocupados(est["en_puesto"], puestos), 0.03),
         }
         for nombre, (v, tol) in verdad.items():
             c = t[nombre].to_numpy(float)
