@@ -21,9 +21,10 @@ Requiere Python 3.11 o superior.
 
 ```bash
 pip install -r requirements.txt
-python -m poc.preparar        # crea datos/poc.db y precalcula escenarios, verificación y validación (unos 4 minutos)
+python -m poc.preparar        # crea datos/poc.db y precalcula escenarios, verificación, validación y pruebas de rigor (unos 15 minutos)
+python -m poc.rigor           # vuelve a correr solo las pruebas de rigor (usa todos los núcleos del computador)
 streamlit run app.py          # abre el panel en http://localhost:8501
-python -m pytest              # 31 pruebas automatizadas
+python -m pytest              # 37 pruebas automatizadas
 ```
 
 ## Páginas
@@ -36,6 +37,7 @@ python -m pytest              # 31 pruebas automatizadas
 | Escenarios | Informe | 81 escenarios con 30 réplicas; contraste de la hipótesis de diagnóstico; sensibilidad; probar un escenario | OE2 y OE4 |
 | Verificación | Informe | Las cinco pruebas: estado verdadero, ley de Little, Erlang C, condiciones extremas y validez aparente | OE5 |
 | El modelo que aprende | Informe | Los tres submodelos del profesor (llegadas, despacho y ocupación física), cómo aprenden y su validación | Sugerencia del profesor |
+| Pruebas de rigor | Informe | Cada día de prueba vivido sin y con la herramienta con los mismos pacientes; 10 tipos de día (de un día común a extremos impensables) clasificados como "como lo espera", "a medias" o "fuera de lugar"; detector de imprevistos con modo por defecto; prueba de estrés hasta x2,5 la demanda; frases para el informe | Sugerencia del profesor del 25-11 |
 | Cómo funciona | Todos | Qué dijo el profesor y cómo quedó, alineación con el informe 2, qué significa cada número y alcances | |
 
 ## Guion para la demostración (unos 6 minutos)
@@ -52,7 +54,11 @@ python -m pytest              # 31 pruebas automatizadas
    presentación es fuera del horario (8:00 a 16:30), usar "Probar a otra hora". Al terminar, "Borrar lo de hoy".
 5. **Plan del día.** La dotación recomendada para todo el día y dónde sobra personal.
 6. **Escenarios y Verificación.** La hipótesis del informe 2 y las cinco pruebas aprobadas.
-7. **Cómo funciona.** Cada sugerencia del profesor, con la hora del audio, y dónde quedó en el panel.
+7. **Imprevisto en vivo.** De vuelta en la Simulación, "Provocar un imprevisto" (accidente o brote) y avanzar el
+   reloj: el detector avisa que el día se sale de lo aprendido y ofrece el modo por defecto.
+8. **Pruebas de rigor.** Sin y con la herramienta en días comunes, la tabla de tipos de día, el detector y dónde se
+   quiebra el modelo en la prueba de estrés.
+9. **Cómo funciona.** Cómo se generan los pacientes virtuales y cada sugerencia del profesor, con la hora del audio.
 
 Para repetir la demostración, usar "Reiniciar".
 
@@ -72,6 +78,13 @@ Para repetir la demostración, usar "Reiniciar".
   día 30 veces. La hora más probable es la mediana de esas simulaciones, y el rango cubre 8 de cada 10.
 - **Personas necesarias.** Es la menor cantidad de personas en recepción y en los puestos con la que 9 de cada 10
   pacientes esperan menos que la meta (8 minutos hasta la ventanilla y 7 hasta el puesto, ajustables).
+- **Detector de imprevistos.** Cada media hora compara las llegadas de la última hora (con hora y de urgencia) con
+  lo que el modelo considera posible para la agenda del día, la duración de las tomas y de la ventanilla con lo
+  aprendido, y si a los últimos pacientes los llamaron más de 15 minutos después de lo anunciado. Si ve sobrecarga,
+  recomienda el modo por defecto: abrir todo lo disponible y dar la hora más tardía del rango.
+- **Dotación que cuida la sala.** Además de la meta de espera, los puestos deben lograr que en 9 de cada 10
+  simulaciones la sala no pase el umbral de colapso. Lo descubrió la prueba de rigor: sin esa condición, la
+  recomendación ahorraba personal a costa de llenar la sala.
 - **El modelo que aprende.** Cada supuesto inicial vale como unos pocos datos, y el registro lo va desplazando día
   a día. Los acompañantes se aprenden de los que anota recepción cuando los ve y del toque "sala llena" (14 sillas).
   Nunca se le pregunta al paciente.

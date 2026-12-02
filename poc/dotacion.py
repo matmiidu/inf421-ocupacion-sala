@@ -23,7 +23,7 @@ import pandas as pd
 
 from .config import (DURACION_FRANJA, ESPERA_VENTANILLA_ACEPTABLE, N_FRANJAS, PUESTOS_MAX, Servicio,
                      etiqueta_franja)
-from .des import simular
+from .des import personas_en_sala, simular
 from .pronostico import Estado, _filtrar, completar, muestrear_dia
 from .submodelos import Modelo
 
@@ -47,8 +47,13 @@ def _p90(x: np.ndarray) -> float:
 def dotacion_necesaria(modelo: Modelo, agenda: pd.DataFrame, servicio: Servicio, estado: Estado | None = None,
                        espera_ventanilla: float = ESPERA_VENTANILLA_ACEPTABLE,
                        espera_puesto: float = ESPERA_PUESTO_ACEPTABLE,
-                       replicas: int = 16, semilla: int = 0, horizonte: int | None = None) -> Dotacion:
-    """horizonte: cuántas franjas mirar desde ahora (None = hasta el final del día)."""
+                       replicas: int = 16, semilla: int = 0, horizonte: int | None = None,
+                       tope_puestos: int = PUESTOS_MAX, sala_max: float | None = None) -> Dotacion:
+    """horizonte: cuántas franjas mirar desde ahora (None = hasta el final del día).
+    tope_puestos: cuántas funcionarias hay en el turno para los puestos (no se recomienda más).
+    sala_max: si se da, los puestos también deben lograr que en 9 de cada 10 réplicas la sala no
+    pase de esas personas (pacientes y acompañantes). Sin esto, la recomendación puede ahorrar
+    personal a costa de llenar la sala: lo descubrió la prueba de rigor."""
     rng = np.random.default_rng(semilla)
     t0 = estado.t0 if estado else 0.0
     k0 = min(int(t0 // DURACION_FRANJA), N_FRANJAS - 1)
@@ -56,17 +61,17 @@ def dotacion_necesaria(modelo: Modelo, agenda: pd.DataFrame, servicio: Servicio,
     factores = modelo.despacho.factores(servicio)
     dias = []
     for _ in range(replicas):
-        pac, _, conocidos, _ = muestrear_dia(modelo, agenda, servicio, rng, estado)
-        dias.append((pac, conocidos))
+        pac, acomp, conocidos, _ = muestrear_dia(modelo, agenda, servicio, rng, estado)
+        dias.append((pac, conocidos, acomp))
     puestos = list(servicio.puestos_por_franja())
     ventanillas = list(servicio.ventanillas_por_franja())
     actual_p, actual_v = list(puestos), list(ventanillas)
 
     def correr(k: int, plan_p: list[int], plan_v: list[int]):
         """Esperas de los que llegan en la franja k, juntando todas las réplicas."""
-        ev, ep, lleg = [], [], 0
+        ev, ep, sala, lleg = [], [], [], 0
         a, b = k * DURACION_FRANJA, (k + 1) * DURACION_FRANJA
-        for pac, conocidos in dias:
+        for pac, conocidos, acomp in dias:
             # Los que llegan después de la franja siguiente no cambian la espera de esta franja.
             sel = pac.llegada < b + DURACION_FRANJA
             p = _filtrar(pac, sel)
@@ -82,7 +87,10 @@ def dotacion_necesaria(modelo: Modelo, agenda: pd.DataFrame, servicio: Servicio,
                 c = p.hora_cita[aqui]
                 desde = np.where(np.isnan(c) | p.urgencia[aqui], desde, np.fmax(desde, c))
             ep.append(rec.llamado1[aqui] - desde)
-        return _p90(np.concatenate(ev)), _p90(np.concatenate(ep)), lleg / len(dias)
+            if sala_max is not None:
+                sala.append(personas_en_sala(p, rec, acomp[sel])[int(max(a, t0)):b].max(initial=0.0))
+        p90_sala = float(np.percentile(sala, 90)) if sala else 0.0
+        return _p90(np.concatenate(ev)), _p90(np.concatenate(ep)), lleg / len(dias), p90_sala
 
     def minimo(k: int, que: str, tope: int, meta: float) -> tuple[int, tuple]:
         """Menor cantidad que cumple la meta en la franja k (búsqueda binaria, se asume monótona)."""
@@ -100,11 +108,16 @@ def dotacion_necesaria(modelo: Modelo, agenda: pd.DataFrame, servicio: Servicio,
             return cache[n]
 
         indice = 0 if que == "v" else 1
-        if prueba(hi)[indice] > meta:
+
+        def cumple(n: int) -> bool:
+            x = prueba(n)
+            return x[indice] <= meta and (que == "v" or sala_max is None or x[3] <= sala_max)
+
+        if not cumple(hi):
             return hi, prueba(hi)
         while lo < hi:
             mid = (lo + hi) // 2
-            if prueba(mid)[indice] <= meta:
+            if cumple(mid):
                 hi = mid
             else:
                 lo = mid + 1
@@ -114,7 +127,7 @@ def dotacion_necesaria(modelo: Modelo, agenda: pd.DataFrame, servicio: Servicio,
     for k in range(k0, k1):
         nv, _ = minimo(k, "v", VENTANILLAS_MAX, espera_ventanilla)
         ventanillas[k:] = [nv] * (N_FRANJAS - k)
-        npu, _ = minimo(k, "p", PUESTOS_MAX, espera_puesto)
+        npu, _ = minimo(k, "p", min(tope_puestos, PUESTOS_MAX), espera_puesto)
         puestos[k:] = [npu] * (N_FRANJAS - k)
         minimos[k] = (nv, npu)
 
@@ -135,7 +148,7 @@ def dotacion_necesaria(modelo: Modelo, agenda: pd.DataFrame, servicio: Servicio,
     filas = []
     for k in range(k0, k1):
         con_actual = correr(k, actual_p, actual_v)
-        ev, ep, lleg = correr(k, puestos, ventanillas)
+        ev, ep, lleg, _ = correr(k, puestos, ventanillas)
         filas.append({
             "k": k, "Franja": etiqueta_franja(k), "Llegarán (aprox.)": lleg,
             "Recepción planificada": actual_v[k], "Recepción necesaria": ventanillas[k],

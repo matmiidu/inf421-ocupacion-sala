@@ -5,6 +5,8 @@
 - Verificación y validación (etapa 5): las cinco pruebas del marco metodológico.
 - Modelo que aprende (sugerencia del profesor): validación por submodelo y calibración en el
   tiempo con días que el modelo no vio.
+- Pruebas de rigor (profesor, 25-11): sin y con la herramienta, tipos de día, imprevistos y
+  prueba de estrés (también se pueden correr solas con  python -m poc.rigor).
 
 Tarda unos minutos.
 """
@@ -15,7 +17,7 @@ import time
 
 import pandas as pd
 
-from . import db, escenarios, verificacion
+from . import db, escenarios, rigor, verificacion
 from .mundo import generar_mundo
 from .validacion import calibracion, contrastar, por_submodelo, resumir
 
@@ -76,6 +78,7 @@ def preparar() -> None:
     print(f"escenarios y verificación listos ({time.time() - t:.0f} s)")
     validar_modelo()
     print(f"validación del modelo lista ({time.time() - t:.0f} s)")
+    rigor.preparar_rigor()
 
 
 if __name__ == "__main__":

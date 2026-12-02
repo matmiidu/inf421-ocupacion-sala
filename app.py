@@ -14,7 +14,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from poc import db, vivo
+from poc import db, rigor, vivo
 from poc.avisos import avisos, minutos
 from poc.config import (CATEGORIAS, ESPERA_CURVA_MIN, ESPERA_VENTANILLA_ACEPTABLE, FICHA, GRUPOS, HORIZONTE_MIN, INMUNODEPRIMIDOS,
                         JORNADA_MIN, N_FRANJAS, NIVELES, PROGRAMAS, SILLAS, TIPOS, Mundo, Prior, Servicio, a_hora,
@@ -260,7 +260,8 @@ def calcular_vivo(fecha: str, t: float, firma: tuple, n_historia: int, mv: int, 
     r_mod = suponer_sin_confirmar(r, agenda, mod, t)
     est = Estado(t0=t, registro=r_mod)
     pr = pronosticar(mod, agenda, servicio, 30, semilla=5, estado=est)
-    dot = dotacion_necesaria(mod, agenda, servicio, est, mv, mp, replicas=10, horizonte=4)
+    dot = dotacion_necesaria(mod, agenda, servicio, est, mv, mp, replicas=10, horizonte=4,
+                             sala_max=mod.ocupacion.umbral)
     cambia = dot.puestos != servicio.puestos_por_franja() or dot.ventanillas != servicio.ventanillas_por_franja()
     pr_plan = None
     if cambia:
@@ -269,7 +270,16 @@ def calcular_vivo(fecha: str, t: float, firma: tuple, n_historia: int, mv: int, 
     personas = mod.ocupacion.estimar_personas(r_mod, t) if len(r) else 0.0
     lista = avisos(dot, pr, pr_plan, r, t, personas, mv, mp)
     ep = estado_puestos(mod, r_mod, servicio, t)
-    return pr, dot, pr_plan, personas, lista, ep, cambia, r_mod
+    senales = rigor.detectar(r, t, referencia_dia(fecha, n_historia, _clave), mod) if t >= 20 and len(r) else []
+    return pr, dot, pr_plan, personas, lista, ep, cambia, r_mod, senales
+
+
+@st.cache_data(show_spinner=False, max_entries=20)
+def referencia_dia(fecha: str, n_historia: int, _clave: tuple):
+    """Cuántos pacientes y urgencias espera el modelo en cada hora del día, antes de abrir. Con esto
+    el detector sabe si el día se está saliendo de lo aprendido."""
+    mod = modelo_calibrado(n_historia, _clave)
+    return rigor.referencia(mod, db.leer("agenda", fecha), db.servicio(fecha), replicas=200)
 
 
 def firma_registro(r: pd.DataFrame, servicio: Servicio) -> tuple:
@@ -350,6 +360,14 @@ def controles_simulacion(fecha, t, cerrado):
                                     "Rápida: 15 minutos cada 15 segundos. Al terminar la jornada, el día vuelve a empezar.")
     if vel and VELOCIDADES[vel]:
         st.caption(f"Avanza solo: {VELOCIDADES[vel][0]} minutos del día cada {VELOCIDADES[vel][1]} segundos.")
+    with st.popover("Provocar un imprevisto", disabled=cerrado or t >= JORNADA_MIN - 30):
+        st.caption("Prueba de rigor en vivo (sugerencia del profesor del 25-11): llegan urgencias que el modelo no "
+                   "esperaba. Al avanzar el reloj aparecen en el tótem y el detector debería avisar que el día se sale "
+                   "de lo aprendido. Reiniciar las quita.")
+        cual = st.radio("Imprevisto", list(vivo.IMPREVISTOS), label_visibility="collapsed")
+        if st.button("Provocar", type="primary"):
+            n = vivo.provocar_imprevisto(fecha, t, *vivo.IMPREVISTOS[cual])
+            st.cache_data.clear(); avisar(f"Imprevisto en camino: {n} urgencias"); st.rerun()
     if not cerrado:
         reloj_automatico(fecha)
 
@@ -453,7 +471,7 @@ def pagina_sala(real: bool):
 
     r = vivo.registro(fecha)
     t_calc = float(np.ceil(t)) if real else t       # en uso real se recalcula una vez por minuto
-    pr, dot, pr_plan, personas, lista, ep, cambia, r_mod = calcular_vivo(fecha, t_calc, firma_registro(r, servicio), n_hist,
+    pr, dot, pr_plan, personas, lista, ep, cambia, r_mod, senales = calcular_vivo(fecha, t_calc, firma_registro(r, servicio), n_hist,
                                                                    meta_v, meta_p, clave_datos())
     ahora = vivo.resumen_ahora(r)
     k = min(int(t // 30), N_FRANJAS - 1)
@@ -484,6 +502,7 @@ def pagina_sala(real: bool):
         tarjeta_paciente(r, pr, t)
     with der:
         st.markdown("#### Recomendaciones para el personal")
+        aviso_imprevisto(fecha, t, servicio, senales)
         for a in lista:
             tarjeta_aviso(a)
         if cambia and any(a.aplicar for a in lista):
@@ -531,6 +550,27 @@ def pagina_sala(real: bool):
     with st.expander("Qué significa cada número"):
         for t_, d_ in GLOSARIO:
             st.markdown(f"**{t_}.** {d_}")
+
+
+def aviso_imprevisto(fecha, t, servicio, senales):
+    """El detector de la prueba de rigor, en el panel: el modelo dice cuándo ya no puede predecir."""
+    sobre = [x for s_, x in senales if s_ == "sobrecarga"]
+    holgura = [x for s_, x in senales if s_ == "holgura"]
+    if sobre:
+        st.markdown("<div class='aviso ahora'><div class='n'>El día se sale de lo aprendido</div>"
+                    "<div class='t'>Las horas que da el panel pueden quedarse cortas: prepararse para lo peor</div>"
+                    f"<div class='d'>{'<br>'.join(html.escape(x) for x in sobre)}.<br>Modo por defecto: abrir todos los "
+                    "puestos y ventanillas disponibles, decirle a cada paciente la hora más tardía de su rango y no "
+                    "recomendar que salgan de la sala, hasta que pase una hora sin señales.</div></div>",
+                    unsafe_allow_html=True)
+        tope = min(len(servicio.funcionarias), 7)
+        if st.button("Pasar a modo por defecto: abrir todo desde ahora", type="primary"):
+            vivo.aplicar_plan(fecha, t, [tope] * N_FRANJAS, [rigor.VENTANILLAS_MAX] * N_FRANJAS)
+            st.cache_data.clear(); avisar("Modo por defecto: todos los puestos y ventanillas abiertos"); st.rerun()
+    elif holgura:
+        st.markdown("<div class='aviso bien'><div class='n'>El día se sale de lo aprendido</div>"
+                    "<div class='t'>Llega menos gente de lo esperado: las esperas reales serán más cortas</div>"
+                    f"<div class='d'>{'<br>'.join(html.escape(x) for x in holgura)}.</div></div>", unsafe_allow_html=True)
 
 
 def panel_totem(fecha, t, real=False):
@@ -796,7 +836,7 @@ def plan_del_dia(fecha: str, servicio: Servicio, n_historia: int, mv: int, mp: i
     mod = modelo_calibrado(n_historia, _clave)
     agenda = db.leer("agenda", fecha)
     pr = pronosticar(mod, agenda, servicio, 60, semilla=11)
-    dot = dotacion_necesaria(mod, agenda, servicio, None, mv, mp, replicas=10)
+    dot = dotacion_necesaria(mod, agenda, servicio, None, mv, mp, replicas=10, sala_max=mod.ocupacion.umbral)
     s2 = dataclasses.replace(servicio, plan_puestos=tuple(dot.puestos), plan_ventanillas=tuple(dot.ventanillas))
     pr2 = pronosticar(mod, agenda, s2, 60, semilla=11)
     return pr, dot, pr2
@@ -1158,6 +1198,360 @@ def pagina_aprende():
                     "que varía el juicio del personal.")
 
 
+# --------------------------------------------------------------------- pruebas de rigor
+COLOR_BRAZO = {rigor.BRAZOS[0]: ROJO, rigor.BRAZOS[1]: TINTA, rigor.BRAZOS[2]: GRIS}
+TRAZO_BRAZO = {rigor.BRAZOS[0]: "solid", rigor.BRAZOS[1]: "solid", rigor.BRAZOS[2]: "dot"}
+
+
+@st.cache_data(show_spinner=False)
+def leer_rigor() -> dict | None:
+    try:
+        return {k: db.leer(f"rigor_{k}") for k in ("dias", "estres", "pacientes", "series", "planes", "catalogo")}
+    except Exception:
+        return None
+
+
+def _formato_tabla_comparar(t: pd.DataFrame) -> pd.DataFrame:
+    t = t.copy()
+    t["Cambio"] = [("" if pd.isna(c) or not np.isfinite(c) else f"{'+' if c > 0 else ''}{coma(c, 0)} %")
+                   for c in t["Cambio (%)"]]
+    t["Días en que empeora"] = t["Días en que empeora"].astype(str) + " de " + t["Días"].astype(str)
+    return t[["Medida", "Sin la herramienta", "Con la herramienta", "Cambio", "Mejor si", "Días en que empeora"]]
+
+
+def grafico_rigor_sala(series: pd.DataFrame, tipo: str, umbral: float, brazos=None) -> go.Figure:
+    fig = go.Figure()
+    for brazo in brazos or rigor.BRAZOS:
+        s = series[(series["tipo"] == tipo) & (series["brazo"] == brazo)].sort_values("minuto")
+        if len(s):
+            fig.add_trace(go.Scatter(x=s["minuto"], y=s["personas"], name=brazo, mode="lines",
+                                     line=dict(color=COLOR_BRAZO[brazo], width=2.2, dash=TRAZO_BRAZO[brazo])))
+    fig.add_hline(y=SILLAS, line=dict(color=GRIS, dash="dot"), annotation_text=f"{SILLAS} sillas")
+    fig.add_hline(y=umbral, line=dict(color=ROJO, dash="dash"), annotation_text="Colapso")
+    return ejes_hora(fig, "Personas en la sala (de verdad)")
+
+
+def grafico_rigor_plan(planes: pd.DataFrame, tipo: str, brazos=None) -> go.Figure:
+    fig = go.Figure()
+    for brazo in brazos or rigor.BRAZOS:
+        p = planes[(planes["tipo"] == tipo) & (planes["brazo"] == brazo)].sort_values("franja")
+        if len(p):
+            x = [etiqueta_franja(k) for k in p["franja"]]
+            fig.add_trace(go.Scatter(x=x, y=p["puestos"], name=f"Puestos: {brazo.lower()}", mode="lines",
+                                     line=dict(color=COLOR_BRAZO[brazo], width=2.2, dash=TRAZO_BRAZO[brazo], shape="hv")))
+            fig.add_trace(go.Scatter(x=x, y=p["ventanillas"], name=f"Ventanillas: {brazo.lower()}", mode="lines+markers",
+                                     line=dict(color=COLOR_BRAZO[brazo], width=1.2, dash="dash", shape="hv"),
+                                     marker=dict(size=5)))
+    fig.update_layout(template="simple_white", height=430, margin=dict(l=10, r=10, t=20, b=10),
+                      legend=dict(orientation="h", y=-0.42, x=0, yanchor="top"), yaxis_title="Personas atendiendo",
+                      yaxis_range=[0, 7.5])
+    fig.update_xaxes(tickangle=-45)
+    return fig
+
+
+def grafico_error_hora(pac: pd.DataFrame, tipo: str) -> go.Figure:
+    fig = go.Figure()
+    for brazo in rigor.BRAZOS[:2]:
+        p = pac[(pac["tipo"] == tipo) & (pac["brazo"] == brazo) & ~pac["urgencia"].astype(bool)]
+        dif = (p["llamado"] - p["anunciado"]).clip(-45, 75)
+        fig.add_trace(go.Histogram(x=dif, name=brazo, xbins=dict(start=-45, end=75, size=5), opacity=0.75,
+                                   marker_color=COLOR_BRAZO[brazo], histnorm="percent"))
+    fig.add_vrect(x0=-10, x1=10, fillcolor=GRIS_CLARO, line_width=0, annotation_text="±10 min",
+                  annotation_position="top left")
+    fig.update_layout(template="simple_white", barmode="overlay", height=300, margin=dict(l=10, r=10, t=36, b=10),
+                      legend=dict(orientation="h", y=1.15, x=0),
+                      xaxis_title="Minutos entre la hora que se le dijo y la hora en que lo llamaron (positivo = más tarde)",
+                      yaxis_title="% de pacientes con hora")
+    return fig
+
+
+def pagina_rigor():
+    st.markdown("<div class='encabezado'><div><div class='titulo'>Pruebas de rigor</div>"
+                "<div class='sub'>Sugerencia del profesor del 25-11: comparar el hospital sin y con la herramienta, y "
+                "forzar al modelo a fallar para ver cómo falla</div></div></div>", unsafe_allow_html=True)
+    R = leer_rigor()
+    if R is None or not len(R["dias"]):
+        st.warning("Faltan los resultados. Correr una vez:  python -m poc.rigor  (unos 5 minutos).")
+        return
+    dias, estres, pac, series, planes, cat = (R[k] for k in ("dias", "estres", "pacientes", "series", "planes", "catalogo"))
+    nombre = dict(zip(cat["tipo"], cat["nombre"]))
+    n_tipos = len(cat) - len(rigor.NIVELES_ESTRES)
+    umbral = Mundo().umbral_colapso
+    n_dias = dias["dia"].nunique()
+    st.markdown(f"Cada día de prueba se vive **dos veces con los mismos pacientes virtuales**: una sin la herramienta y "
+                f"otra con ella (y una tercera con la herramienta pero sin el modo por defecto). Son {n_tipos} tipos de "
+                f"día, {n_dias} días de cada uno, ninguno usado para entrenar el modelo.")
+    with st.expander("Qué significa \"sin\" y \"con\" la herramienta"):
+        c1, c2 = st.columns(2)
+        c1.markdown("**Sin la herramienta**\n"
+                    "- El turno planificado de siempre: 7 puestos hasta las 10:00, 5 después y 2 ventanillas (o el turno "
+                    "del tipo de día).\n- Al paciente solo se le puede decir la hora de su cita.\n"
+                    "- Nadie cambia nada durante el día. En la realidad la jefatura reacciona a ojo, así que la diferencia "
+                    "real sería algo menor que la que se ve aquí.")
+        c2.markdown("**Con la herramienta** (lo mismo que hace el panel)\n"
+                    "- Antes de abrir: dotación recomendada por franja, cuidando la espera y que la sala no colapse.\n"
+                    "- Cada hora: se recalcula la dotación de las dos horas siguientes con lo registrado.\n"
+                    "- En ventanilla: a cada paciente se le dice a qué hora lo llamarán (se recalcula cada 15 min). Si "
+                    f"faltan {rigor.SALE_SI_FALTAN} min o más, puede salir y volver {rigor.VUELVE_ANTES} min antes de la "
+                    "hora más temprana probable.\n"
+                    "- Detector de imprevistos: si el día se sale de lo aprendido, abre todo lo disponible y da horas "
+                    "con margen amplio (modo por defecto), hasta que pase una hora sin señales.")
+
+    t1, t2, t3, t4, t5 = st.tabs(["Sin y con la herramienta", "Tipos de día", "Imprevistos: ¿se da cuenta?",
+                                  "Prueba de estrés", "Resultados para el informe"])
+    con = dias[dias["brazo"] == rigor.BRAZOS[1]].copy()
+    det = con.groupby("tipo", sort=False).agg(
+        dias_=("dia", "size"), detecto=("detecto", "sum"), hora=("hora_deteccion", "median"),
+        holgura=("holgura", lambda x: int(x.notna().sum())), defecto=("minutos_modo_defecto", "mean"),
+        alguno=("detecto", lambda x: 0)).reset_index()
+    con["algun_aviso"] = con["detecto"].astype(bool) | con["holgura"].notna()
+    det["alguno"] = det["tipo"].map(con.groupby("tipo")["algun_aviso"].sum()).astype(int)
+    det["entrenamiento"] = det["tipo"].map(dict(zip(cat["tipo"], cat["entrenamiento"])))
+    dentro = det[det["entrenamiento"] == "Dentro"]
+    fuera = det[det["entrenamiento"] == "Fuera"]
+    falsas = int(dentro.loc[dentro["tipo"] == "normal", "detecto"].sum())
+    n_normal = int(dentro.loc[dentro["tipo"] == "normal", "dias_"].sum())
+    e = estres.copy()
+    e["nivel"] = e["tipo"].str.removeprefix("estres_").astype(float)
+    g_e = e.groupby(["nivel", "brazo"]).mean(numeric_only=True).reset_index()
+    con_e = g_e[g_e["brazo"] == rigor.BRAZOS[1]].set_index("nivel")
+    quiebre = con_e.index[con_e["Esperan más de 30 min en la sala (%)"] > 10]
+    base_err = con_e["Error del pronóstico (min)"].iloc[0]
+    quiebre_err = con_e.index[con_e["Error del pronóstico (min)"] > 2 * base_err]
+
+    # ---------------------------------------------------------------- 1
+    with t1:
+        cual = st.segmented_control("Días", ["Días comunes", "Todos los tipos de día"], default="Días comunes", key="rig_cual")
+        sub = dias[dias["tipo"] == "normal"] if cual != "Todos los tipos de día" else dias
+        comp = rigor.comparar(sub).set_index("Medida")
+        kp = []
+        for et, medida, un in [("Espera hasta la ventanilla (P90)", "Espera hasta la ventanilla P90 (min)", " min"),
+                               ("Esperando en la sala (prom.)", "Minutos esperando en la sala (prom.)", " min"),
+                               ("Esperan más de 30 min", "Esperan más de 30 min en la sala (%)", " %"),
+                               ("Hora anunciada a ±10 min", "Hora anunciada a ±10 min (%)", " %"),
+                               ("Sala colapsada", "Minutos con la sala colapsada", " min al día"),
+                               ("Horas de personal", "Horas de personal", " h al día")]:
+            a, b = comp.loc[medida, "Sin la herramienta"], comp.loc[medida, "Con la herramienta"]
+            kp.append((et, f"{coma(b, 0)}{un}", f"sin la herramienta: {coma(a, 0)}{un}", False))
+        kpis(kp)
+        tabla(_formato_tabla_comparar(rigor.comparar(sub)), decimales=1)
+        st.caption("Promedio de los días. \"Días en que empeora\" cuenta los días en que la herramienta quedó peor que "
+                   "sin ella en esa medida. La espera por el puesto se cuenta desde la hora de la cita, porque quien "
+                   "llega antes espera su turno por regla.")
+        ejemplo = st.selectbox("Ver un día de ejemplo", list(nombre)[:n_tipos], format_func=nombre.get, key="rig_ej")
+        g1, g2 = st.columns(2)
+        with g1:
+            st.markdown("**Personas en la sala**")
+            mostrar(grafico_rigor_sala(series, ejemplo, umbral, rigor.BRAZOS[:2]))
+        with g2:
+            st.markdown("**Cuánto personal atiende**")
+            mostrar(grafico_rigor_plan(planes, ejemplo, rigor.BRAZOS[:2]))
+        st.markdown("**¿Se cumple la hora que se le dijo al paciente?**")
+        mostrar(grafico_error_hora(pac, ejemplo))
+        st.caption("Sin la herramienta la única hora que se le puede dar es la de su cita. Con la herramienta se le dice "
+                   "la hora estimada al confirmar en ventanilla.")
+
+    # ---------------------------------------------------------------- 2
+    with t2:
+        st.markdown("El profesor pidió catalogar los días: uno en que el modelo se comporta como se espera, uno en que "
+                    "predice completamente fuera de lugar y uno en que \"ni le va ni le viene\". La clase sale del "
+                    "pronóstico hecho **antes de abrir** (cuántas personas habrá en la sala minuto a minuto, solo con la "
+                    "agenda y el turno), comparado con el de un día común: hasta 1,5 veces el error, **como lo espera**; "
+                    "hasta 3 veces, **a medias**; más, **fuera de lugar**. La última columna muestra lo otro que se "
+                    "aprende: **durante el día** el pronóstico de la hora de llamado se corrige solo, porque parte de "
+                    "lo registrado.")
+        cl = rigor.clasificar_tipos(dias)
+        vista = pd.DataFrame({
+            "Tipo de día": cl["tipo"].map(nombre),
+            "¿Lo vio al entrenar?": cl["tipo"].map(dict(zip(cat["tipo"], cat["entrenamiento"]))),
+            "Cómo se comporta el modelo": cl["Cómo se comporta el modelo"],
+            "Error antes de abrir (personas)": cl["Error antes de abrir (personas)"],
+            "Veces el de un día común": cl["Veces el error de un día común"],
+            "Espera puesto P90 sin / con": [f"{coma(a, 0)} / {coma(b, 0)}" for a, b in
+                                            zip(cl["Espera por el puesto P90 sin"], cl["Espera por el puesto P90 con"])],
+            "Sala colapsada (min) sin / con": [f"{coma(a, 0)} / {coma(b, 0)}" for a, b in
+                                               zip(cl["Sala colapsada sin (min)"], cl["Sala colapsada con (min)"])],
+            "Error de la hora (min) sin / con": [f"{coma(a, 0)} / {coma(b, 0)}" for a, b in
+                                                 zip(cl["Error de la hora sin (min)"], cl["Error de la hora con (min)"])],
+            "Horas de personal sin / con": [f"{coma(a, 0)} / {coma(b, 0)}" for a, b in
+                                            zip(cl["Horas de personal sin"], cl["Horas de personal con"])],
+            "Error de la hora de llamado durante el día (min)": cl["Error del pronóstico (min)"],
+        })
+
+        def _clase(sty):
+            return sty.map(lambda v: f"color:{ROJO}; font-weight:700" if v == "Fuera de lugar" else
+                           ("font-weight:700" if v == "A medias" else ""), subset=["Cómo se comporta el modelo"])
+        tabla(vista, estilo=_clase)
+        st.caption(f"Promedio de {n_dias} días por tipo. \"Dentro\": situaciones que el modelo vio o que conoce de "
+                   "antemano (la agenda y el turno son entradas). \"Fuera\": nunca las vio.")
+        elegido = st.selectbox("Detalle de un tipo de día", cl["tipo"].tolist(), format_func=nombre.get, key="rig_tipo")
+        st.markdown(f"**{nombre[elegido]}.** {cat.set_index('tipo').loc[elegido, 'descripcion']}")
+        tabla(_formato_tabla_comparar(rigor.comparar(dias, elegido)), decimales=1)
+        mostrar(grafico_rigor_sala(series, elegido, umbral))
+
+    # ---------------------------------------------------------------- 3
+    with t3:
+        st.markdown("La pregunta del profesor: cuando ocurre algo que el modelo nunca vio, **¿es capaz de saber que su "
+                    "predicción va a fracasar?** Cada media hora, el detector compara lo que va pasando con lo que el "
+                    "modelo aprendió:")
+        st.markdown("- **Llegadas de la última hora**, con hora y de urgencia, frente a lo que el modelo considera posible "
+                    "con la agenda del día (99 de cada 100 días simulados).\n"
+                    "- **Duración de las tomas y de la ventanilla** en la última hora frente a lo aprendido.\n"
+                    "- **Si se cumple la hora anunciada**: si a los últimos llamados los llamaron más de 15 min tarde.\n\n"
+                    "Si las señales apuntan a **sobrecarga**, avisa y pasa al modo por defecto. Si apuntan a **holgura** "
+                    "(llega menos gente), solo avisa. Con cualquier señal, ese día deja de ofrecer a los pacientes salir "
+                    "de la sala: la prueba mostró que, cuando el día se sale de lo aprendido, a quien sale lo pueden "
+                    "llamar antes de que vuelva.")
+        kpis([
+            ("Imprevistos detectados", f"{int(fuera['alguno'].sum())} de {int(fuera['dias_'].sum())}",
+             f"días fuera de lo aprendido con aviso: {int(fuera['detecto'].sum())} de sobrecarga y "
+             f"{int((fuera['alguno'] - fuera['detecto']).sum())} solo de holgura", False),
+            ("Falsas alarmas", f"{falsas} de {n_normal}", "días comunes con aviso de sobrecarga", falsas > 0),
+            ("Avisos de holgura", f"{int(det['holgura'].sum())}", "días en que avisó que llegaba menos gente", False),
+        ])
+        tabla(pd.DataFrame({
+            "Tipo de día": det["tipo"].map(nombre), "¿Lo vio al entrenar?": det["entrenamiento"],
+            "Avisó sobrecarga": det["detecto"].astype(int).astype(str) + " de " + det["dias_"].astype(str),
+            "Hora típica del aviso": [hora(h) if pd.notna(h) else "" for h in det["hora"]],
+            "Avisó holgura": det["holgura"].astype(str) + " de " + det["dias_"].astype(str),
+            "Minutos en modo por defecto (prom.)": det["defecto"],
+        }), decimales=0)
+        st.caption("Que avise en la agenda recargada o con dos funcionarias menos puede ser correcto: la sala sí se "
+                   "sobrecarga, aunque el modelo conozca la agenda y el turno.")
+        st.markdown("#### ¿Sirve el modo por defecto o basta con recalcular cada hora?")
+        st.markdown("Para responder a \"¿voy a tomar acciones que puedan empeorar mi situación?\", en los días fuera de lo "
+                    "aprendido se comparan las tres formas de trabajar.")
+        fuera_dias = dias[dias["tipo"].isin(fuera["tipo"])]
+        filas = []
+        for col, _ in rigor.METRICAS:
+            fila = {"Medida": col}
+            for b in rigor.BRAZOS:
+                fila[b] = fuera_dias.loc[fuera_dias["brazo"] == b, col].mean()
+            filas.append(fila)
+        tabla(pd.DataFrame(filas), decimales=1)
+        st.caption("Promedio de los días fuera de lo aprendido.")
+        ej = st.selectbox("Ver un imprevisto", fuera["tipo"].tolist(), format_func=nombre.get, key="rig_imp")
+        motivo = con[(con["tipo"] == ej) & (con["dia"] == 0)]["motivos"]
+        if len(motivo) and isinstance(motivo.iloc[0], str) and motivo.iloc[0]:
+            st.markdown("Qué vio el detector el primer día: " + "; ".join(motivo.iloc[0].split(" | ")) + ".")
+        mostrar(grafico_rigor_sala(series, ej, umbral))
+        mostrar(grafico_rigor_plan(planes, ej))
+
+    # ---------------------------------------------------------------- 4
+    with t4:
+        st.markdown("\"Cuál es el límite, cuál es el punto de estrés máximo que el modelo es capaz de cubrir.\" Se "
+                    "multiplica la demanda (citas y urgencias) hasta que la herramienta deja de dar abasto.")
+        medidas = ["Esperan más de 30 min en la sala (%)", "Minutos con la sala colapsada",
+                   "Espera hasta la ventanilla P90 (min)", "Error de la hora anunciada (min)", "Horas de personal"]
+        ver = st.segmented_control("Medida", medidas, default=medidas[0], key="rig_estres") or medidas[0]
+        fig = go.Figure()
+        for b in rigor.BRAZOS[:2]:
+            s_ = g_e[g_e["brazo"] == b]
+            fig.add_trace(go.Scatter(x=s_["nivel"], y=s_[ver], name=b, mode="lines+markers",
+                                     line=dict(color=COLOR_BRAZO[b], width=2.5)))
+        fig.update_layout(template="simple_white", height=330, margin=dict(l=10, r=10, t=36, b=10),
+                          legend=dict(orientation="h", y=1.14, x=0), xaxis_title="Demanda (1 = día común)", yaxis_title=ver)
+        fig.update_xaxes(tickvals=list(rigor.NIVELES_ESTRES), ticktext=[f"x{coma(v, 2)}" for v in rigor.NIVELES_ESTRES])
+        mostrar(fig)
+        det_e = e[e["brazo"] == rigor.BRAZOS[1]].groupby("nivel")["detecto"].mean()
+        c1, c2 = st.columns(2)
+        with c1.container(border=True):
+            st.markdown("**Dónde se quiebra la atención**")
+            st.markdown(f"Con la herramienta, más de 1 de cada 10 pacientes espera más de 30 min en la sala desde una "
+                        f"demanda de **x{coma(quiebre[0], 2)}**." if len(quiebre) else
+                        "Hasta la demanda más alta probada, menos de 1 de cada 10 pacientes espera más de 30 min con la "
+                        "herramienta.")
+            st.caption("Desde ahí ya no alcanza con redistribuir: faltan puestos físicos (son 7) o personas.")
+        with c2.container(border=True):
+            st.markdown("**Dónde se quiebra el pronóstico**")
+            st.markdown(f"El error de la hora de llamado pasa del doble del de un día común desde "
+                        f"**x{coma(quiebre_err[0], 2)}**." if len(quiebre_err) else
+                        "El error de la hora de llamado no llega al doble del de un día común en ningún nivel probado.")
+            st.caption("Detector: avisó sobrecarga en " + ", ".join(f"x{coma(n, 2)}: {coma(100 * v, 0)} %"
+                                                                     for n, v in det_e.items()) + " de los días.")
+        tabla(g_e[g_e["brazo"].isin(rigor.BRAZOS[:2])][
+                  ["nivel", "brazo", "Pacientes", "Espera hasta la ventanilla P90 (min)",
+                   "Esperan más de 30 min en la sala (%)", "Minutos con la sala colapsada",
+                   "Error de la hora anunciada (min)", "Horas de personal"]]
+              .rename(columns={"nivel": "Demanda", "brazo": "Forma de trabajar"}), decimales=1)
+
+    # ---------------------------------------------------------------- 5
+    with t5:
+        st.markdown("Frases para la sección de resultados, calculadas con estas pruebas. Todos los valores salen del "
+                    "hospital virtual (datos sintéticos): muestran cómo se comporta la herramienta, no la mejora que "
+                    "tendría la sala real.")
+        for f_ in frases_informe(dias, cat, nombre, det, quiebre):
+            st.markdown(f"- {f_}")
+        st.markdown("#### Lo que el núcleo no hace y la propuesta sí (potencial)")
+        antic = dias.loc[(dias["tipo"] == "normal") & (dias["brazo"] == rigor.BRAZOS[0]), "Llegan antes de su hora (min)"].mean()
+        st.markdown(
+            f"- **Avisar al paciente antes de que salga de su casa.** Hoy los pacientes llegan en promedio {coma(antic, 0)} "
+            "minutos antes de su hora y la herramienta no puede cambiarlo, porque solo habla con ellos en la ventanilla. "
+            "Con un mensaje el día anterior o esa mañana con su hora estimada, podrían llegar unos 10 minutos antes, "
+            "como dijo el profesor.\n"
+            "- **Correr citas el día anterior** cuando el plan muestra colapso (ya está en el Plan del día; esta prueba "
+            "no lo usa).\n"
+            "- **Sensores de ocupación** en vez de los toques del personal.\n"
+            "- **Aprender los imprevistos**: con años de registro real, los brotes de invierno dejarían de ser imprevistos.\n"
+            "- **Registro real en vez de pacientes virtuales**: los mismos submodelos se calibran sin cambiar el código.")
+        st.markdown("#### Alcances de esta prueba")
+        st.markdown(
+            "- Sin la herramienta se supone que nadie reacciona durante el día; en la realidad la jefatura reacciona a ojo.\n"
+            "- El hospital virtual usa la misma estructura de colas que el modelo: la prueba mide cómo responde la "
+            "herramienta a situaciones distintas, no si la estructura representa a la sala real.\n"
+            "- Quien sale y vuelve no altera la fila en esta prueba; si no alcanza a volver, se cuenta aparte.")
+        st.markdown("#### Lo que la prueba obligó a corregir")
+        st.markdown(
+            "- **La dotación ahorraba personal llenando la sala.** La primera versión solo cuidaba la espera: en el primer día "
+            "común de prueba usaba 39 horas de personal en vez de 63,5, pero la sala pasaba 131 minutos colapsada en vez de 86. "
+            "Ahora los puestos también deben evitar el colapso en 9 de cada 10 simulaciones.\n"
+            "- **Salir de la sala era riesgoso en días raros.** De 44 pacientes que salieron, 29 no alcanzaron a volver, "
+            "todos en días fuera de lo aprendido (todos llegan temprano, o brote, accidente y ventanilla caída sin el "
+            "modo por defecto). En días comunes nunca falló. Ahora, con cualquier señal del detector, ese día no se "
+            "ofrece salir.")
+
+
+def frases_informe(dias, cat, nombre, det, quiebre) -> list[str]:
+    n_dias = dias["dia"].nunique()
+    n_tipos = dias["tipo"].nunique()
+    comp = rigor.comparar(dias[dias["tipo"] == "normal"]).set_index("Medida")
+    todo = rigor.comparar(dias).set_index("Medida")
+    fuera = det[det["entrenamiento"] == "Fuera"]
+    normal = det[det["tipo"] == "normal"]
+
+    def de_a(medida, c=comp):
+        return f"{coma(c.loc[medida, 'Sin la herramienta'], 0)} a {coma(c.loc[medida, 'Con la herramienta'], 0)}"
+    ahorro = -comp.loc["Horas de personal", "Cambio (%)"]
+    n_con = int(todo.loc["Minutos con la sala colapsada", "Días"])
+    cl = rigor.clasificar_tipos(dias)
+    por_clase = cl.groupby("Cómo se comporta el modelo")["tipo"].apply(lambda x: ", ".join(nombre[k].lower() for k in x))
+    frases = [
+        f"En los {n_dias} días comunes de prueba, el núcleo actual de la herramienta bajó la espera hasta la ventanilla "
+        f"(P90) de {de_a('Espera hasta la ventanilla P90 (min)')} minutos, el tiempo que cada paciente espera en la sala "
+        f"de {de_a('Minutos esperando en la sala (prom.)')} minutos en promedio y el tiempo con la sala colapsada de "
+        f"{de_a('Minutos con la sala colapsada')} minutos al día, con un {coma(abs(ahorro), 0)} % "
+        f"{'menos' if ahorro > 0 else 'más'} de horas de personal.",
+        f"La hora que se le dice al paciente se cumplió con un margen de ±10 minutos en el "
+        f"{coma(comp.loc['Hora anunciada a ±10 min (%)', 'Con la herramienta'], 0)} % de los casos, frente al "
+        f"{coma(comp.loc['Hora anunciada a ±10 min (%)', 'Sin la herramienta'], 0)} % si solo se le da la hora de su cita.",
+        f"Considerando los {n_tipos} tipos de día ({n_con} días), la sala estuvo colapsada "
+        f"{coma(todo.loc['Minutos con la sala colapsada', 'Con la herramienta'], 0)} minutos al día con la herramienta y "
+        f"{coma(todo.loc['Minutos con la sala colapsada', 'Sin la herramienta'], 0)} sin ella; la herramienta empeoró ese "
+        f"indicador en {int(todo.loc['Minutos con la sala colapsada', 'Días en que empeora'])} de {n_con} días.",
+    ]
+    for clase in ["Como lo espera", "A medias", "Fuera de lugar"]:
+        if clase in por_clase:
+            frases.append(f"Tipos de día en que el modelo predice {clase.lower()}: {por_clase[clase]}.")
+    frases.append(f"El detector avisó que el día se salía de lo aprendido en {int(fuera['alguno'].sum())} de "
+                  f"{int(fuera['dias_'].sum())} días fuera de lo aprendido ({int(fuera['detecto'].sum())} por sobrecarga y "
+                  f"el resto solo por holgura), y dio {int(normal['detecto'].sum())} falsas alarmas en "
+                  f"{int(normal['dias_'].sum())} días comunes.")
+    if len(quiebre):
+        frases.append(f"El límite de la herramienta está cerca de x{coma(quiebre[0], 2)} la demanda de un día común: desde "
+                      "ahí más de 1 de cada 10 pacientes espera más de 30 minutos en la sala aun redistribuyendo el personal.")
+    return frases
+
+
 # --------------------------------------------------------------------- 6. cómo funciona
 PROFE = [
     ("28-10, 00:37", "Definir qué va a predecir el modelo: la espera del próximo paciente y la capacidad de la sala",
@@ -1194,6 +1588,42 @@ PROFE = [
      "Exactamente el submodelo de ocupación: se reentrena con los toques de sala llena o colapsada"),
     ("18-11, 10:13", "Hablar de alcances y no de limitaciones",
      "La sección final de esta página se llama Alcances"),
+    ("25-11, 01:17", "Explicar cómo se generan los datos de la simulación",
+     "Esta página: \"Cómo se generan los pacientes virtuales\", con cada valor y su distribución"),
+    ("25-11, 02:32", "Qué pasa cuando el modelo se enfrenta a algo que no conoce, y si se da cuenta de que va a fallar",
+     "Detector de imprevistos con modo por defecto, en el panel y en Pruebas de rigor (botón \"Provocar un imprevisto\" en la Simulación)"),
+    ("25-11, 05:07", "La preocupación del hospital: ¿voy a tomar acciones que empeoren mi situación?",
+     "Pruebas de rigor: en cuántos días la herramienta empeoró cada medida. La prueba descubrió que la dotación ahorraba personal llenando la sala, y se corrigió"),
+    ("25-11, 05:56", "Comparar el hospital sin y con el modelo",
+     "Pruebas de rigor: cada día se vive dos veces con los mismos pacientes"),
+    ("25-11, 07:28", "Medir lo que le interesa al hospital: que no esperen en la sala más de lo necesario y que la hora que se les dijo se cumpla",
+     "Minutos esperando en la sala, pacientes con más de 30 min y hora anunciada a ±10 min"),
+    ("25-11, 09:41", "Catalogar días: como lo espera, completamente fuera de lugar y a medias, con muchos días y extremos impensables",
+     "Pruebas de rigor, Tipos de día: 10 tipos con 6 días cada uno, clasificados por el error del pronóstico"),
+    ("25-11, 09:07", "Buscar el punto de estrés máximo: forzar al modelo a fallar",
+     "Pruebas de rigor, Prueba de estrés: la demanda sube hasta x2,5"),
+    ("25-11, 11:06", "Presentar el núcleo y el potencial",
+     "Pruebas de rigor, Resultados para el informe: frases calculadas y lo que falta del núcleo"),
+]
+
+
+_M = Mundo()
+GENERACION = [
+    ("1. Agenda", "Citas por hora con el peak de 8:00 a 10:00; el lunes un 6 % más y el viernes un 12 % menos. Cada cita "
+     "sortea edad, examen y programa", f"{', '.join(str(x) for x in _M.agenda_por_hora)} citas de las 8:00 a las 15:00"),
+    ("2. ¿Se presenta?", "Para cada cita, una moneda cargada según la edad y el examen",
+     "Llegan el " + ", ".join(f"{100 * v:.0f} %" for v in _M.asistencia.values()) + " (niños, adultos, mayores)"),
+    ("3. ¿A qué hora llega?", "Hora de la cita más una desviación normal según la edad y el examen",
+     "En promedio " + ", ".join(f"{-v[0]:.0f}" for v in _M.adelanto.values()) + " min antes (niños, adultos, mayores)"),
+    ("4. Urgencias", "Proceso de Poisson: llegan al azar a lo largo del día", f"{coma(_M.urgencias_por_hora, 1)} por hora"),
+    ("5. Ventanilla", "Duración lognormal (siempre positiva, con algunas atenciones largas)",
+     f"{coma(_M.ventanilla[0], 2)} min en promedio"),
+    ("6. Puesto", "Duración lognormal según el examen, multiplicada por la velocidad de la funcionaria",
+     ", ".join(f"{coma(v[0], 1)}" for v in _M.box.values()) + " min (sangre, ayuno, curva)"),
+    ("7. Acompañantes", "Poisson según la edad y el examen", "De 0,35 (adulto, sangre) a 1,5 (niño, curva)"),
+    ("8. Personal", "Turno del día; 15 % de los días falta una funcionaria en la mañana", "7 puestos hasta las 10:00, 5 después, 2 ventanillas"),
+    ("9. Toques del personal", "Personas en la sala más un error de juicio; sobre el umbral la marca es \"colapsada\"",
+     f"Umbral {coma(_M.umbral_colapso, 0)} personas"),
 ]
 
 
@@ -1220,6 +1650,14 @@ def pagina_como():
     ], columns=["Objetivo", "Módulo", "Qué hace", "Dónde se ve"]))
     st.caption("Técnicas y herramientas de la Tabla 6 del marco metodológico: Python, SimPy, SQLite, pandas, NumPy, Streamlit, "
                "Plotly, SciPy, pytest y Git.")
+
+    st.markdown("#### Cómo se generan los pacientes virtuales")
+    st.markdown("No hay datos reales del laboratorio, así que un hospital virtual fabrica los días. Sus valores son "
+                "inventados para la demostración y el modelo no los ve: solo ve lo que registraría el hospital real "
+                "(agenda, turno, clics de ventanilla y puestos, toques del personal). Cada día se arma así:")
+    tabla(pd.DataFrame(GENERACION, columns=["Paso", "Cómo se sortea", "Valor del hospital virtual"]))
+    st.caption("Es el mismo criterio de las aerolíneas con sus pasajeros: de cada reserva se sortea si se presenta y a "
+               "qué hora, y con eso se ve cuánto se llena la sala.")
 
     st.markdown("#### Qué significa cada número")
     for t_, d_ in GLOSARIO:
@@ -1263,6 +1701,7 @@ pg = st.navigation([
     st.Page(pagina_escenarios, title="Escenarios", url_path="escenarios"),
     st.Page(pagina_verificacion, title="Verificación", url_path="verificacion"),
     st.Page(pagina_aprende, title="El modelo que aprende", url_path="aprende"),
+    st.Page(pagina_rigor, title="Pruebas de rigor", url_path="rigor"),
     st.Page(pagina_como, title="Cómo funciona", url_path="como-funciona"),
 ], position="top")
 pg.run()

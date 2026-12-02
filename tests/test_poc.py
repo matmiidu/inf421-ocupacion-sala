@@ -304,3 +304,73 @@ def test_filas_respetan_las_prioridades(mundo):
     assert normales["llegada"].is_monotonic_increasing                     # después, por llegada
     fp = fila_puestos(r, 75.0)
     assert fp["_p"].is_monotonic_increasing                                 # urgencia, hora fija, resto
+
+
+# ------------------------------------------------------------------ pruebas de rigor (profesor, 25-11)
+def test_los_imprevistos_no_cambian_los_dias_de_siempre():
+    """Agregar los campos de imprevistos al hospital virtual no puede cambiar los días ya generados."""
+    a = generar_mundo(list(pd.bdate_range("2026-09-07", periods=2)), semilla=3)
+    b = generar_mundo(list(pd.bdate_range("2026-09-07", periods=2)), semilla=3, m=Mundo(urgencias_extra=(), ventanilla_lenta=()))
+    for x, y in zip(a, b):
+        pd.testing.assert_frame_equal(x.registro, y.registro)
+
+
+def test_un_brote_agrega_urgencias_en_su_tramo():
+    import dataclasses
+    from poc import rigor
+    agenda, turno, m, semilla, _ = rigor.armar_dia(rigor.TIPO["normal"], 0)
+    base = rigor.vivir(agenda, turno, m, semilla).registro
+    brote = rigor.vivir(agenda, turno, dataclasses.replace(m, urgencias_extra=((60, 120, 30.0),)), semilla).registro
+    extra = brote["urgencia"].sum() - base["urgencia"].sum()
+    assert extra >= 15
+    nuevas = brote[brote["urgencia"]]["llegada"]
+    assert ((nuevas >= 60) & (nuevas < 120)).sum() >= extra
+
+
+def test_mismo_dia_con_otra_dotacion_no_cambia_lo_ya_ocurrido():
+    """Sin y con la herramienta viven los mismos pacientes; cambiar la dotación desde las 10:00 no cambia la mañana."""
+    from poc import rigor
+    agenda, turno, m, semilla, _ = rigor.armar_dia(rigor.TIPO["normal"], 1)
+    a = rigor.vivir(agenda, turno, m, semilla).registro
+    pp = turno.puestos_por_franja(); pp[4:] = [7] * (len(pp) - 4)
+    b = rigor.vivir(agenda, rigor.con_plan(turno, pp, turno.ventanillas_por_franja()), m, semilla).registro
+    assert list(a["id_visita"]) == list(b["id_visita"])
+    antes = a["llamado1"] < 110
+    np.testing.assert_allclose(a.loc[antes, "llamado1"], b.loc[antes, "llamado1"])
+
+
+def test_detector_avisa_un_accidente_y_no_un_dia_comun(modelo, mundo):
+    from poc import rigor
+    d = mundo[-1]
+    ref = rigor.referencia(modelo, d.agenda, d.servicio, replicas=150)
+    assert not [x for s, x in rigor.detectar(d.registro, 150, ref, modelo) if s == "sobrecarga"]
+    r = d.registro.copy()
+    extra = r[r["urgencia"]].head(1)
+    extra = pd.concat([extra] * 20, ignore_index=True)
+    extra["llegada"] = np.linspace(100, 145, 20)
+    extra["id_visita"] = np.arange(10_000, 10_020)
+    senales = rigor.detectar(pd.concat([r, extra], ignore_index=True), 150, ref, modelo)
+    assert any(s == "sobrecarga" and "urgencias" in x for s, x in senales)
+
+
+def test_dotacion_con_tope_y_sala(modelo, mundo):
+    d = mundo[-1]
+    dot = dotacion_necesaria(modelo, d.agenda, d.servicio, replicas=4, tope_puestos=5, sala_max=modelo.ocupacion.umbral)
+    assert max(dot.puestos) <= 5
+
+
+def test_medir_compara_hora_anunciada_y_quien_sale(mundo):
+    from poc import rigor
+    d = mundo[-1]
+    fila, pac, pers = rigor.medir(d, d.servicio, None, 27.0)
+    ag = ~pac["urgencia"]
+    assert np.allclose(pac.loc[ag, "anunciado"], pac.loc[ag, "cita"], equal_nan=True)
+    assert len(pers) >= 510 and fila["Salieron y volvieron"] == 0
+    # si un paciente sale de la sala, la sala tiene una persona menos mientras no está
+    x = d.registro.loc[(d.registro["llamado1"] - d.registro["confirmacion"]).idxmax()]
+    assert x["llamado1"] - x["confirmacion"] > 5
+    anun = pd.DataFrame([{"id_visita": x["id_visita"], "sale": x["confirmacion"] + 1, "vuelve": x["llamado1"] - 2,
+                          "anunciado": x["llamado1"], "mediana": x["llamado1"]}])
+    _, pac2, pers2 = rigor.medir(d, d.servicio, anun, 27.0)
+    minuto = int(x["confirmacion"] + 3)
+    assert pers2[minuto] == pytest.approx(pers[minuto] - 1 - d.acompanantes[d.registro.index.get_loc(x.name)], abs=1e-6)

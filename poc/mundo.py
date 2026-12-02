@@ -82,8 +82,10 @@ def realizar_dia(agenda: pd.DataFrame, servicio: Servicio, m: Mundo,
                  rng: np.random.Generator) -> DiaVirtual:
     fecha = agenda["fecha"].iloc[0]
     p_llega = agenda["grupo"].map(m.asistencia).to_numpy() + agenda["tipo"].map(m.asistencia_tipo).to_numpy()
+    p_llega = p_llega + m.asistencia_delta
     vienen = agenda[rng.random(len(agenda)) < p_llega].reset_index(drop=True)
     med = vienen["grupo"].map(lambda g: m.adelanto[g][0]).to_numpy() + vienen["tipo"].map(m.adelanto_tipo).to_numpy()
+    med = med + m.adelanto_delta
     sd = vienen["grupo"].map(lambda g: m.adelanto[g][1]).to_numpy()
     llegada = np.clip(vienen["hora_agendada"].to_numpy() + rng.normal(med, sd), 0, None)
 
@@ -94,6 +96,15 @@ def realizar_dia(agenda: pd.DataFrame, servicio: Servicio, m: Mundo,
         "programa": [PROGRAMAS[i] for i in rng.choice(3, n_urg, p=m.mezcla_programas_urgencia)],
         "tipo": "Sangre"})
     llegada = np.concatenate([llegada, rng.uniform(0, ULTIMA_HORA_AGENDA, n_urg)])
+    for desde, hasta, por_hora in m.urgencias_extra:
+        # un brote o un accidente: urgencias de más en un tramo del día
+        n_x = rng.poisson(por_hora * (hasta - desde) / 60)
+        urg = pd.concat([urg, pd.DataFrame({
+            "id_agenda": np.nan, "hora_agendada": np.nan,
+            "grupo": [GRUPOS[i] for i in rng.choice(3, n_x, p=(0.15, 0.6, 0.25))],
+            "programa": [PROGRAMAS[i] for i in rng.choice(3, n_x, p=m.mezcla_programas_urgencia)],
+            "tipo": "Sangre"})], ignore_index=True)
+        llegada = np.concatenate([llegada, rng.uniform(desde, hasta, n_x)])
     vis = pd.concat([vienen[["id_agenda", "hora_agendada", "grupo", "tipo", "programa"]], urg], ignore_index=True)
     vis["urgencia"] = vis["id_agenda"].isna()
 
@@ -105,9 +116,13 @@ def realizar_dia(agenda: pd.DataFrame, servicio: Servicio, m: Mundo,
         if t == "Curva de glucosa":
             box2[sel] = lognormal(rng, *m.box[t], sel.sum())
     curva = (vis["tipo"] == "Curva de glucosa").to_numpy()
+    t_vent = lognormal(rng, *m.ventanilla, n)
+    if m.ventanilla_lenta:
+        desde, hasta, factor = m.ventanilla_lenta
+        t_vent = np.where((llegada >= desde) & (llegada < hasta), t_vent * factor, t_vent)
     pac = Pacientes(hora_cita=vis["hora_agendada"].to_numpy(float),
                     llegada=llegada, curva=curva, urgencia=vis["urgencia"].to_numpy(),
-                    ventanilla=lognormal(rng, *m.ventanilla, n), box1=box1, box2=box2)
+                    ventanilla=t_vent, box1=box1, box2=box2)
     factores = [m.velocidad_func[tm] for tm in servicio.funcionarias]
     medias = np.array([m.acompanantes[(g, t)] for g, t in zip(vis["grupo"], vis["tipo"])])
     acomp = rng.poisson(medias)

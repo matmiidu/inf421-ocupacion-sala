@@ -263,6 +263,36 @@ def sacar_numero(fecha: str, t: float, urgencia: bool) -> tuple[int | None, str]
     return idv, f"Número {num} ({'urgencia' if urgencia else 'con hora'})"
 
 
+IMPREVISTOS = {
+    "Accidente: 15 urgencias en 30 minutos": (15, 30),
+    "Brote: 20 urgencias en las próximas 2 horas": (20, 120),
+}
+
+
+def provocar_imprevisto(fecha: str, t: float, cuantas: int, minutos: float) -> int:
+    """Demostración de la prueba de rigor: llegan urgencias que el modelo no esperaba. Se agregan
+    al hospital virtual (no al registro): aparecen cuando el reloj avanza. Reiniciar las quita."""
+    v = _verdad(fecha)
+    r = registro(fecha)
+    m = Mundo()
+    rng = np.random.default_rng(int(t * 1000) + len(v) + 17)
+    idv = max(r["id_visita"].dropna().astype(int).tolist() + v["id_visita"].astype(int).tolist(), default=0) + 1
+    nuevos = []
+    for j, llegada in enumerate(np.sort(rng.uniform(t + 0.5, t + minutos, cuantas))):
+        b1, b2 = _tomas(rng, "Sangre")
+        grupo = GRUPOS[rng.choice(3, p=(0.15, 0.6, 0.25))]
+        nuevos.append({"fecha": fecha, "id_visita": idv + j, "id_agenda": np.nan, "hora_agendada": np.nan,
+                       "grupo": grupo, "tipo": "Sangre",
+                       "programa": PROGRAMAS[rng.choice(3, p=m.mezcla_programas_urgencia)],
+                       "urgencia": True, "llegada": float(llegada),
+                       "t_ventanilla": float(lognormal(rng, *m.ventanilla, 1)[0]), "box1": b1, "box2": b2,
+                       "acomp": float(rng.poisson(m.acompanantes[(grupo, "Sangre")])), "anota": False})
+    v = pd.concat([v, pd.DataFrame(nuevos)], ignore_index=True)
+    db.ejecutar("DELETE FROM verdad_pacientes WHERE fecha = ?", (fecha,))
+    db.escribir(v, "verdad_pacientes")
+    return len(nuevos)
+
+
 def orden_del_paciente(fecha: str, id_visita: int) -> dict:
     """Demostración: lo que dice la orden que trae el paciente virtual (para precargar la ventanilla)."""
     v = _verdad(fecha).set_index("id_visita").loc[id_visita]

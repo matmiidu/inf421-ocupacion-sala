@@ -162,6 +162,13 @@ class Mundo:
     # Recepción anota los acompañantes solo cuando alcanza a verlos; el resto lo estima el modelo.
     prob_anota_acompanantes: float = 0.3
 
+    # Imprevistos para las pruebas de rigor (sugerencia del profesor del 25-11). Con los valores
+    # por defecto no cambian nada: los días de siempre salen idénticos.
+    urgencias_extra: tuple = ()        # ((desde, hasta, urgencias por hora), ...): un brote o un accidente
+    ventanilla_lenta: tuple = ()       # (desde, hasta, factor): el sistema de la ventanilla anda lento
+    asistencia_delta: float = 0.0      # cambio en la probabilidad de llegar (lluvia, paro)
+    adelanto_delta: float = 0.0        # minutos que se suman a la llegada (negativo = más temprano)
+
 
 CATEGORIAS = [(g, t) for g in GRUPOS for t in TIPOS]
 
