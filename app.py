@@ -361,7 +361,7 @@ def controles_simulacion(fecha, t, cerrado):
     if vel and VELOCIDADES[vel]:
         st.caption(f"Avanza solo: {VELOCIDADES[vel][0]} minutos del día cada {VELOCIDADES[vel][1]} segundos.")
     with st.popover("Provocar un imprevisto", disabled=cerrado or t >= JORNADA_MIN - 30):
-        st.caption("Prueba de rigor en vivo (sugerencia del profesor del 25-11): llegan urgencias que el modelo no "
+        st.caption("Prueba de rigor en vivo: llegan urgencias que el modelo no "
                    "esperaba. Al avanzar el reloj aparecen en el tótem y el detector debería avisar que el día se sale "
                    "de lo aprendido. Reiniciar las quita.")
         cual = st.radio("Imprevisto", list(vivo.IMPREVISTOS), label_visibility="collapsed")
@@ -918,7 +918,7 @@ def pagina_plan():
     mostrar(grafico_esperas(t, "Espera en ventanilla (min)", "Espera por el puesto (min)"))
 
     st.markdown("#### Citas que conviene correr")
-    st.caption("Si ni con la dotación completa se evita el colapso, el profesor propuso correr algunas horas. Se prueba con el "
+    st.caption("Si ni con la dotación completa se evita el colapso, se pueden correr algunas horas. Se prueba con el "
                "modelo y se proponen hasta 10 citas, sin pasar a los exámenes en ayuno de las 10:30 ni a la curva de las 9:30.")
     if st.button("Buscar citas para correr"):
         with st.spinner("Probando..."):
@@ -1117,12 +1117,11 @@ def pagina_verificacion():
 # --------------------------------------------------------------------- 5. modelo que aprende
 def pagina_aprende():
     st.markdown("<div class='encabezado'><div><div class='titulo'>El modelo que aprende</div>"
-                "<div class='sub'>Sugerencia del profesor: un modelo que se reentrena con lo que registra y marca el personal</div></div></div>",
+                "<div class='sub'>Un modelo que se reentrena con lo que registra y marca el personal</div></div></div>",
                 unsafe_allow_html=True)
     st.markdown("No hay datos reales del laboratorio. El modelo **parte con supuestos** (lo declarado por el servicio y lo "
                 "supuesto en el informe 2) y **aprende de cada día registrado**: cada supuesto vale como unos pocos datos, así que "
-                "con pocos días manda el supuesto y con muchos manda lo observado. Se separa en los tres submodelos que propuso "
-                "el profesor.")
+                "con pocos días manda el supuesto y con muchos manda lo observado. Se separa en tres submodelos.")
     st.caption(f"Ahora usa {n_hist} días (barra lateral). Al lado de cada valor está el verdadero del hospital virtual, que el "
                "modelo nunca ve, para comprobar que se acerca.")
     prior, mundo = Prior(), Mundo()
@@ -1267,7 +1266,7 @@ def grafico_error_hora(pac: pd.DataFrame, tipo: str) -> go.Figure:
 
 def pagina_rigor():
     st.markdown("<div class='encabezado'><div><div class='titulo'>Pruebas de rigor</div>"
-                "<div class='sub'>Sugerencia del profesor del 25-11: comparar el hospital sin y con la herramienta, y "
+                "<div class='sub'>Comparar el hospital sin y con la herramienta, y "
                 "forzar al modelo a fallar para ver cómo falla</div></div></div>", unsafe_allow_html=True)
     R = leer_rigor()
     if R is None or not len(R["dias"]):
@@ -1353,8 +1352,8 @@ def pagina_rigor():
 
     # ---------------------------------------------------------------- 2
     with t2:
-        st.markdown("El profesor pidió catalogar los días: uno en que el modelo se comporta como se espera, uno en que "
-                    "predice completamente fuera de lugar y uno en que \"ni le va ni le viene\". La clase sale del "
+        st.markdown("Los días se catalogan en tres clases: días en que el modelo se comporta como se espera, días en que "
+                    "acierta en algo y falla en otras cosas, y días en que predice fuera de lugar. La clase sale del "
                     "pronóstico hecho **antes de abrir** (cuántas personas habrá en la sala minuto a minuto, solo con la "
                     "agenda y el turno), comparado con el de un día común: hasta 1,5 veces el error, **como lo espera**; "
                     "hasta 3 veces, **a medias**; más, **fuera de lugar**. La última columna muestra lo otro que se "
@@ -1391,7 +1390,7 @@ def pagina_rigor():
 
     # ---------------------------------------------------------------- 3
     with t3:
-        st.markdown("La pregunta del profesor: cuando ocurre algo que el modelo nunca vio, **¿es capaz de saber que su "
+        st.markdown("La pregunta: cuando ocurre algo que el modelo nunca vio, **¿es capaz de saber que su "
                     "predicción va a fracasar?** Cada media hora, el detector compara lo que va pasando con lo que el "
                     "modelo aprendió:")
         st.markdown("- **Llegadas de la última hora**, con hora y de urgencia, frente a lo que el modelo considera posible "
@@ -1487,8 +1486,7 @@ def pagina_rigor():
         st.markdown(
             f"- **Avisar al paciente antes de que salga de su casa.** Hoy los pacientes llegan en promedio {coma(antic, 0)} "
             "minutos antes de su hora y la herramienta no puede cambiarlo, porque solo habla con ellos en la ventanilla. "
-            "Con un mensaje el día anterior o esa mañana con su hora estimada, podrían llegar unos 10 minutos antes, "
-            "como dijo el profesor.\n"
+            "Con un mensaje el día anterior o esa mañana con su hora estimada, podrían llegar unos 10 minutos antes.\n"
             "- **Correr citas el día anterior** cuando el plan muestra colapso (ya está en el Plan del día; esta prueba "
             "no lo usa).\n"
             "- **Sensores de ocupación** en vez de los toques del personal.\n"
@@ -1553,60 +1551,6 @@ def frases_informe(dias, cat, nombre, det, quiebre) -> list[str]:
 
 
 # --------------------------------------------------------------------- 6. cómo funciona
-PROFE = [
-    ("28-10, 00:37", "Definir qué va a predecir el modelo: la espera del próximo paciente y la capacidad de la sala",
-     "Simulación y Ventanilla: a qué hora llaman y a qué hora sale cada paciente, cuánto espera quien llega ahora y cuántos se atienden en 30 minutos"),
-    ("28-10, 00:53", "Definir de manera tajante los datos de entrada y de salida, y cómo se usa esa salida",
-     "Cada número del panel dice qué hacer con él (Recomendaciones) y abajo están las entradas y salidas de cada submodelo"),
-    ("28-10, 01:51", "Pensarlo como una cañería: flujo de entrada, un bloqueo y un estanque que se llena",
-     "Motor de colas con SimPy: ventanilla y puestos en serie, y la sala de espera como lo que se acumula"),
-    ("28-10, 03:11", "Que el hospital reaccione antes de que la sala colapse",
-     "Avisos con hora: cuándo se llena la sala y cuántas personas hacen falta, antes de que pase"),
-    ("28-10, 04:20", "No confiar en que el paciente diga cuántos acompañantes trae",
-     "Nunca se le pregunta: recepción los anota solo si los ve, y si no, el modelo los estima por edad y examen"),
-    ("28-10, 05:48", "Centrarse en el tiempo del box, que es lo que mejor conoce el hospital",
-     "Submodelo de despacho: minutos por examen y velocidad de cada funcionaria, aprendidos del registro"),
-    ("28-10, 06:41", "Usar valores físicos medibles: las sillas y lo que el personal considera crítico",
-     "Sala llena = 14 sillas; el colapso es lo que marca el personal con un toque"),
-    ("28-10, 08:03", "La salida depende del tipo de examen, las urgencias, el personal presente y lo que demora cada especialista",
-     "Dotación por franja, urgencias con prioridad, curva de glucosa y velocidad de cada funcionaria del turno"),
-    ("28-10, 09:14", "El colapso no se define solo con pacientes: depende de los acompañantes, la edad y el examen",
-     "Submodelo de ocupación física: personas = pacientes + acompañantes según edad y examen"),
-    ("28-10, 12:13", "Cuántos agendados llegan y a qué hora, porque unos llegan antes",
-     "Submodelo de llegadas: asistencia y anticipación por edad y examen"),
-    ("28-10, 12:51", "Poder correr la hora a algunos pacientes cuando se viene un colapso",
-     "Plan del día: citas que conviene correr, respetando el ayuno y la curva"),
-    ("28-10, 11:26", "La hipótesis se comprueba modelando cada elemento del proceso",
-     "Validación de cada submodelo por separado (El modelo que aprende) y del total (Verificación)"),
-    ("18-11, 15:10", "Una prueba de concepto basada en las tareas formuladas",
-     "Este panel sigue las cinco etapas del marco metodológico, una por objetivo específico"),
-    ("18-11, 16:14", "Si registra una persona, debe haber un protocolo",
-     "Un clic por evento, reglas de consistencia al ingresar y el toque cada media hora"),
-    ("18-11, 16:45", "Sensores de ocupación volumétrica si hay recursos",
-     "Entrada opcional: conteo o sensor. Si existe, el modelo aprende más rápido"),
-    ("18-11, 17:34", "Si no, un modelo estadístico que estime el volumen con los pacientes registrados y aprenda cuando el encargado diga que la sala estaba repleta",
-     "Exactamente el submodelo de ocupación: se reentrena con los toques de sala llena o colapsada"),
-    ("18-11, 10:13", "Hablar de alcances y no de limitaciones",
-     "La sección final de esta página se llama Alcances"),
-    ("25-11, 01:17", "Explicar cómo se generan los datos de la simulación",
-     "Esta página: \"Cómo se generan los pacientes virtuales\", con cada valor y su distribución"),
-    ("25-11, 02:32", "Qué pasa cuando el modelo se enfrenta a algo que no conoce, y si se da cuenta de que va a fallar",
-     "Detector de imprevistos con modo por defecto, en el panel y en Pruebas de rigor (botón \"Provocar un imprevisto\" en la Simulación)"),
-    ("25-11, 05:07", "La preocupación del hospital: ¿voy a tomar acciones que empeoren mi situación?",
-     "Pruebas de rigor: en cuántos días la herramienta empeoró cada medida. La prueba descubrió que la dotación ahorraba personal llenando la sala, y se corrigió"),
-    ("25-11, 05:56", "Comparar el hospital sin y con el modelo",
-     "Pruebas de rigor: cada día se vive dos veces con los mismos pacientes"),
-    ("25-11, 07:28", "Medir lo que le interesa al hospital: que no esperen en la sala más de lo necesario y que la hora que se les dijo se cumpla",
-     "Minutos esperando en la sala, pacientes con más de 30 min y hora anunciada a ±10 min"),
-    ("25-11, 09:41", "Catalogar días: como lo espera, completamente fuera de lugar y a medias, con muchos días y extremos impensables",
-     "Pruebas de rigor, Tipos de día: 10 tipos con 6 días cada uno, clasificados por el error del pronóstico"),
-    ("25-11, 09:07", "Buscar el punto de estrés máximo: forzar al modelo a fallar",
-     "Pruebas de rigor, Prueba de estrés: la demanda sube hasta x2,5"),
-    ("25-11, 11:06", "Presentar el núcleo y el potencial",
-     "Pruebas de rigor, Resultados para el informe: frases calculadas y lo que falta del núcleo"),
-]
-
-
 _M = Mundo()
 GENERACION = [
     ("1. Agenda", "Citas por hora con el peak de 8:00 a 10:00; el lunes un 6 % más y el viernes un 12 % menos. Cada cita "
@@ -1629,16 +1573,8 @@ GENERACION = [
 
 def pagina_como():
     st.markdown("<div class='encabezado'><div><div class='titulo'>Cómo funciona</div>"
-                "<div class='sub'>Qué pidió el profesor, cómo se alinea con el informe y qué significa cada número</div></div></div>",
+                "<div class='sub'>Cómo se alinea con el informe, cómo se generan los datos y qué significa cada número</div></div></div>",
                 unsafe_allow_html=True)
-    st.markdown("#### Lo que dijo el profesor y cómo lo resuelve el panel")
-    st.caption("Con la hora del audio (28-10: retroalimentación de la presentación del informe 2; 18-11: correcciones al informe).")
-    cols = st.columns(2)
-    for i, (cuando, dijo, quedo) in enumerate(PROFE):
-        with cols[i % 2].container(border=True):
-            st.markdown(f"<span class='chip'>{cuando}</span> <b>{html.escape(dijo)}</b><br>"
-                        f"<span class='nota'>Cómo quedó:</span> {html.escape(quedo)}", unsafe_allow_html=True)
-
     st.markdown("#### Cómo se alinea con el informe 2")
     tabla(pd.DataFrame([
         ("OE1", "Registro de eventos", "Tótem, ventanilla y puestos: un clic por evento, reglas de consistencia", "Simulación y Ventanilla (uso real)"),
@@ -1646,7 +1582,7 @@ def pagina_como():
         ("OE3", "Indicadores por franja", "Mapa de calor, personas frente a 14 sillas, espera por etapa y P90", "Plan del día"),
         ("OE4", "Escenarios y contraste de la hipótesis", "81 escenarios con 30 réplicas y sensibilidad", "Escenarios"),
         ("OE5", "Verificación y validación", "Las cinco pruebas y el protocolo con datos reales", "Verificación"),
-        ("Profesor", "Submodelos que aprenden", "Llegadas, despacho y ocupación física, reentrenados con cada día", "El modelo que aprende"),
+        ("Además", "Submodelos que aprenden", "Llegadas, despacho y ocupación física, reentrenados con cada día", "El modelo que aprende"),
     ], columns=["Objetivo", "Módulo", "Qué hace", "Dónde se ve"]))
     st.caption("Técnicas y herramientas de la Tabla 6 del marco metodológico: Python, SimPy, SQLite, pandas, NumPy, Streamlit, "
                "Plotly, SciPy, pytest y Git.")
@@ -1686,7 +1622,7 @@ def pagina_como():
     st.markdown(
         "- Funciona con los eventos de la pantalla de recepción y de los puestos. Si falta uno, el modelo lo estima.\n"
         "- Las recomendaciones de dotación y de correr citas son un apoyo: la decisión es de la jefatura.\n"
-        "- Con sensores de ocupación, como sugirió el profesor, la medición de la sala sería automática y el modelo aprendería más rápido.\n"
+        "- Con sensores de ocupación, la medición de la sala sería automática y el modelo aprendería más rápido.\n"
         "- Los datos de esta prueba son de un hospital virtual cuyos valores (citas por hora, asistencia, velocidades, "
         "acompañantes) son inventados para la demostración. Con el registro real se calibran los mismos submodelos sin cambiar el código.\n"
         "- El hospital virtual usa la misma estructura de colas que el modelo: la prueba muestra que el modelo aprende bien "
@@ -1694,8 +1630,7 @@ def pagina_como():
         "protocolo de validación con datos reales (OE5).")
 
 
-# El menú sigue el orden de lo que pidió el profesor: qué hace la herramienta, en qué se basa,
-# cómo falla (25-11) y, al final, los objetivos específicos del informe (18-11).
+# El menú va de lo que hace la herramienta a en qué se basa, cómo falla y los objetivos del informe.
 pg = st.navigation({
     "La herramienta": [
         st.Page(pagina_simulacion, title="Simulación", url_path="simulacion", default=True),
