@@ -196,26 +196,6 @@ def grafico_esperas(t: pd.DataFrame, a: str = "Llegada a ventanilla", b: str = "
     return fig
 
 
-GLOSARIO = [
-    ("Cerca de las 9:31", "Es la hora más probable. El sistema simula el resto del día muchas veces con lo anotado y la "
-                          "agenda; la mitad de las veces pasa antes y la otra mitad después."),
-    ("Entre 9:26 y 9:40", "En 8 de cada 10 simulaciones la hora cae dentro de ese rango. Si el rango es ancho, hay más "
-                          "incertidumbre (por ejemplo, porque todavía no se sabe cuántos más llegarán)."),
-    ("P90 (percentil 90)", "El tiempo que no supera 9 de cada 10 pacientes. Se usa en vez del promedio porque un promedio "
-                           "de 8 minutos puede esconder a pacientes que esperan 30."),
-    ("Personas necesarias", "La menor cantidad de personas en recepción o en los puestos con la que 9 de cada 10 pacientes "
-                            "que llegan en esa media hora esperan menos que la meta (barra lateral)."),
-    ("Sala llena", f"Las {SILLAS} sillas ocupadas, contando pacientes y acompañantes."),
-    ("Colapso", "El nivel en que el personal marca la sala como colapsada. El sistema lo aprende de esos toques."),
-    ("Personas en la sala", "Pacientes que esperan más sus acompañantes. Los acompañantes que anota recepción se usan tal "
-                            "cual; los demás se estiman según la edad y el examen del paciente."),
-    ("Por confirmar", "El paciente sacó número pero aún no pasa por ventanilla: todavía no se sabe a qué viene. Para "
-                      "estimar sus horas, el sistema supone lo más probable (la cita más cercana a su llegada, o un "
-                      "examen de sangre si es urgencia) y lo corrige al confirmar."),
-    ("Capacidad ociosa", "Personas que sobran en un tramo: la espera igual queda dentro de la meta sin ellas."),
-]
-
-
 # --------------------------------------------------------------------- datos y modelo
 db.asegurar()
 N_HISTORIA = len(db.leer("dias").query("conjunto == 'historia'"))
@@ -342,8 +322,6 @@ def pagina_real():
 
 
 def controles_simulacion(fecha, t, cerrado):
-    st.caption("Demostración con pacientes virtuales: llegan, esperan y se atienden solos, y responden a la dotación "
-               "que se aplique. Se puede anotar a mano encima de ellos.")
     b = st.columns(5)
     for col, (et, m) in zip(b[:3], [("+5 min", 5), ("+15 min", 15), ("+1 hora", 60)]):
         if col.button(et, disabled=cerrado or t >= JORNADA_MIN, width="stretch"):
@@ -355,15 +333,11 @@ def controles_simulacion(fecha, t, cerrado):
         for k in ("ultimo", "ultimo_ticket"):
             st.session_state.pop(k, None)
         st.rerun()
-    vel = st.segmented_control("Avance automático", list(VELOCIDADES), default="Normal", key="velocidad",
+    st.segmented_control("Avance automático", list(VELOCIDADES), default="Normal", key="velocidad",
                                help="Normal: 5 minutos del día cada 15 segundos (la jornada dura unos 25 minutos). "
                                     "Rápida: 15 minutos cada 15 segundos. Al terminar la jornada, el día vuelve a empezar.")
-    if vel and VELOCIDADES[vel]:
-        st.caption(f"Avanza solo: {VELOCIDADES[vel][0]} minutos del día cada {VELOCIDADES[vel][1]} segundos.")
     with st.popover("Provocar un imprevisto", disabled=cerrado or t >= JORNADA_MIN - 30):
-        st.caption("Prueba de rigor en vivo: llegan urgencias que el modelo no "
-                   "esperaba. Al avanzar el reloj aparecen en el tótem y el detector debería avisar que el día se sale "
-                   "de lo aprendido. Reiniciar las quita.")
+        st.caption("Llegan urgencias que el modelo no esperaba.")
         cual = st.radio("Imprevisto", list(vivo.IMPREVISTOS), label_visibility="collapsed")
         if st.button("Provocar", type="primary"):
             n = vivo.provocar_imprevisto(fecha, t, *vivo.IMPREVISTOS[cual])
@@ -373,15 +347,13 @@ def controles_simulacion(fecha, t, cerrado):
 
 
 def controles_real(fecha, cerrado):
-    st.caption("Uso real: sin pacientes virtuales y con la hora del computador. Cada número es una persona de verdad. "
-               "Se guarda aparte de la simulación y, al cerrar el día, el modelo aprende de él.")
     b = st.columns(2)
     if b[0].button("Cerrar el día", disabled=cerrado, width="stretch",
                    help="Termina el día y lo suma a lo que aprende el modelo"):
         vivo.cerrar_dia_real(fecha); st.cache_resource.clear(); st.cache_data.clear()
         avisar("Día cerrado: el modelo lo usará para aprender"); st.rerun()
     with b[1].popover("Borrar lo de hoy", width="stretch"):
-        st.caption("Borra todo lo registrado hoy en esta pestaña (por ejemplo, después de practicar).")
+        st.caption("Borra todo lo registrado hoy.")
         if st.button("Sí, borrar", type="primary"):
             vivo.borrar_dia_real(fecha); st.cache_resource.clear(); st.cache_data.clear()
             for k in ("ultimo", "ultimo_ticket"):
@@ -391,8 +363,6 @@ def controles_real(fecha, cerrado):
 
 def ajustes_real(fecha, servicio, agenda):
     with st.expander("Probar a otra hora"):
-        st.caption("Para practicar o presentar fuera del horario de atención (8:00 a 16:30): el reloj parte en la "
-                   "hora elegida y sigue avanzando en tiempo real.")
         c1, c2, c3 = st.columns([2, 1, 1])
         h = c1.time_input("Hora", dtime(9, 0), step=300, label_visibility="collapsed")
         if c2.button("Usar esta hora", width="stretch"):
@@ -405,7 +375,7 @@ def ajustes_real(fecha, servicio, agenda):
         pm = c[0].number_input("Puestos hasta las 10:00", 1, 7, int(servicio.puestos_manana))
         pt = c[1].number_input("Puestos desde las 10:00", 1, 7, int(servicio.puestos_tarde))
         nv = c[2].number_input("Ventanillas", 1, 3, int(servicio.n_ventanillas))
-        st.caption("Quién está en cada puesto (nombre o código). Con esto el modelo aprende qué tan rápida es cada una.")
+        st.caption("Quién está en cada puesto (nombre o código).")
         cols = st.columns(7)
         funcs = [cols[k].text_input(f"Puesto {k + 1}", servicio.funcionarias[k] if k < len(servicio.funcionarias)
                                     else f"Puesto {k + 1}") for k in range(7)]
@@ -414,9 +384,7 @@ def ajustes_real(fecha, servicio, agenda):
             avisar("Turno guardado"); st.rerun()
         st.divider()
         st.markdown(f"**Agenda del día** (opcional) · {len(agenda)} citas cargadas")
-        st.caption("Planilla CSV con las columnas hora, examen, edad y programa. Con la agenda, la ventanilla elige la "
-                   "cita y el modelo estima cuántos más van a llegar y a qué hora. Sin agenda, la ventanilla anota la "
-                   "hora de la cita a mano y el modelo solo cuenta a los que ya llegaron.")
+        st.caption("Planilla CSV con las columnas hora, examen, edad y programa.")
         ejemplo = pd.DataFrame({"hora": ["08:00", "08:05", "08:10"],
                                 "examen": ["Sangre en ayuno", "Sangre", "Curva de glucosa"],
                                 "edad": ["Adulto mayor (65+)", "Adulto (15-64)", "Niño (0-14)"],
@@ -537,8 +505,7 @@ def pagina_sala(real: bool):
         mostrar(grafico_sala(pr, modelo.ocupacion.umbral, pasado=pasado))
     with g2:
         st.markdown("**¿Cómo está la sala ahora?**")
-        st.caption("Un toque cada media hora. Con estos toques el modelo aprende cuántos acompañantes trae cada tipo de "
-                   "paciente y desde cuántas personas el personal siente la sala colapsada.")
+        st.caption("Un toque cada media hora.")
         for nivel, texto in zip(NIVELES, ["Normal", "Llena (sin sillas libres)", "Colapsada"]):
             if st.button(texto, key=f"marca_{nivel}", width="stretch"):
                 vivo.marcar_estado(fecha, t, nivel); st.toast("Toque guardado")
@@ -546,10 +513,6 @@ def pagina_sala(real: bool):
             n = st.number_input("Personas contadas", 0, 120, 0)
             if st.button("Guardar conteo"):
                 vivo.registrar_conteo(fecha, t, int(n)); st.toast("Conteo guardado")
-
-    with st.expander("Qué significa cada número"):
-        for t_, d_ in GLOSARIO:
-            st.markdown(f"**{t_}.** {d_}")
 
 
 def aviso_imprevisto(fecha, t, servicio, senales):
@@ -575,7 +538,6 @@ def aviso_imprevisto(fecha, t, servicio, senales):
 
 def panel_totem(fecha, t, real=False):
     st.markdown("#### 1. Tótem: llega un paciente")
-    st.caption("Saca su número. Todavía no se sabe a qué viene: eso se anota en la ventanilla.")
     c1, c2 = st.columns(2)
     for col, (texto, urg) in zip((c1, c2), [("Número con hora", False), ("Número de urgencia", True)]):
         if col.button(texto, width="stretch", key=f"totem_{urg}"):
@@ -614,9 +576,6 @@ def panel_ventanilla(fecha, t, servicio, agenda, r, abiertas_v, real=False):
     with st.container(border=True):
         st.markdown(f"**Número {elegido}** · sacó número {'de urgencia' if v['urgencia'] else 'con hora'} · "
                     f"llamado a las {hora(v['llamado_v'])}")
-        st.caption("Se anota lo que dice la orden del paciente. La cita se busca por su RUT en la agenda del hospital; "
-                   "el panel no guarda el RUT ni el nombre, solo el número."
-                   + ("" if real else " En la simulación viene precargado con la orden del paciente virtual."))
         tipo_p = st.segmented_control("Paciente", ["Con hora", "Urgencia"], key=f"vt_tipo_{idv}",
                                       default="Urgencia" if orden["urgencia"] else "Con hora")
         id_cita = grupo = tipo = programa = hora_cita = None
@@ -731,7 +690,6 @@ def panel_filas(r, pr, t):
                 "Llegó": cola["llegada"].map(hora), "Lleva": (t - cola["llegada"]).round(0).astype(int).astype(str) + " min",
                 "Lo llaman cerca de": est(cola, "ventanilla"),
             }), height=min(420, 38 + 35 * len(cola)))
-        st.caption("Orden: urgencias primero; después, por orden de llegada. Aún no se sabe a qué viene cada uno.")
     with c2:
         st.markdown("**Esperan un puesto** (ya confirmados en ventanilla)")
         cola = vivo.fila_puestos(r, t)
@@ -756,10 +714,7 @@ def panel_filas(r, pr, t):
         if len(curva):
             st.caption("Curva de glucosa entre las dos tomas: " + ", ".join(
                 f"n.º {int(x.numero)} (2.ª toma desde las {hora(x.fin1 + ESPERA_CURVA_MIN)})" for x in curva.itertuples()))
-        st.caption("Orden: urgencias; después, la segunda toma de la curva (tiene hora fija); después, cada uno según "
-                   "la hora de su cita (si llegó atrasado, desde que confirmó). Quien llegó antes de su hora pasa antes "
-                   "solo si queda un puesto libre sin nadie a quien ya le toque. En rojo, Oncología o Trasplante "
-                   "(inmunodeprimidos).")
+        st.caption("En rojo, Oncología o Trasplante (inmunodeprimidos).")
 
 
 def _resaltar_programa(sty):
@@ -790,8 +745,6 @@ def panel_puestos(fecha, t, servicio, ep):
             elif f["Estado"] == "Libre":
                 if st.button("Llamar al siguiente", key=f"ll_{p}", width="stretch"):
                     avisar(vivo.llamar_puesto(fecha, t, servicio, p)); st.rerun()
-    st.caption("Cada evento es un clic y queda en el registro con su hora. \"Libre en\" es lo más probable según el examen y "
-               "lo que suele demorar esa funcionaria. \"Llamar al siguiente\" llama al primero de la fila de los puestos.")
 
 
 def panel_pacientes(r, pr, t):
@@ -822,8 +775,7 @@ def panel_pacientes(r, pr, t):
         "Sale cerca de": dentro["salida"].map(hora),
     }).sort_values("Número")
     tabla(vista, estilo=_resaltar_programa, height=min(420, 38 + 35 * len(vista)))
-    st.caption("En rojo, pacientes de Oncología o Trasplante (inmunodeprimidos). \"Por confirmar\": aún no pasa por "
-               "ventanilla; sus horas son estimadas con lo más probable.")
+    st.caption("En rojo, Oncología o Trasplante (inmunodeprimidos). \"Por confirmar\": aún no pasa por ventanilla.")
 
 
 def hora_cita(df):
@@ -900,16 +852,14 @@ def pagina_plan():
             lineas.append(f"- Sobra capacidad {que} en {int((dif < 0).sum())} franjas, desde las {fr.iloc[0].split('-')[0]}: "
                           "esas personas pueden apoyar otras tareas.")
     st.markdown("\n".join(lineas) if lineas else "- El turno planificado alcanza todo el día.")
-    st.caption(f"Meta: 9 de cada 10 pacientes pasan a ventanilla en menos de {meta_v} min y al puesto en menos de {meta_p} min "
-               "(se cambia en la barra lateral).")
+    st.caption(f"Meta: 9 de cada 10 pacientes pasan a ventanilla en menos de {meta_v} min y al puesto en menos de {meta_p} min.")
 
-    st.markdown("#### Cómo se verá el día (marco metodológico, etapa 3)")
+    st.markdown("#### Cómo se verá el día")
     st.markdown("**Mapa de calor de la ocupación por franja**")
     vt = pd.DataFrame({"Franja": t["Franja"], "Uso de puestos": t["Uso de puestos (%)"] / 100,
                        "Personas en la sala (prom.)": t["Personas máx. (mediana)"]})
     mostrar(mapa_calor(vt))
-    st.caption("Uso de los puestos: tiempo de punción sobre el tiempo disponible. Sala: personas en el momento más lleno de "
-               "cada franja sobre las 14 sillas. Sobre 100 %, falta espacio.")
+    st.caption("Sala: el momento más lleno de cada franja sobre las 14 sillas. Sobre 100 %, falta espacio.")
     real = None
     if st.checkbox("Mostrar lo que pasó en el hospital virtual con el turno original (solo demostración)"):
         real = db.leer("verdad_personas", fecha).sort_values("minuto")["personas"].to_numpy()
@@ -918,8 +868,7 @@ def pagina_plan():
     mostrar(grafico_esperas(t, "Espera en ventanilla (min)", "Espera por el puesto (min)"))
 
     st.markdown("#### Citas que conviene correr")
-    st.caption("Si ni con la dotación completa se evita el colapso, se pueden correr algunas horas. Se prueba con el "
-               "modelo y se proponen hasta 10 citas, sin pasar a los exámenes en ayuno de las 10:30 ni a la curva de las 9:30.")
+    st.caption("Hasta 10 citas, sin pasar los exámenes en ayuno de las 10:30 ni la curva de las 9:30.")
     if st.button("Buscar citas para correr"):
         with st.spinner("Probando..."):
             movidas, _, _ = correr_citas(modelo, agenda, servicio, replicas=40)
@@ -958,14 +907,14 @@ def pagina_plan():
                                    text=np.round(z).astype(int), texttemplate="%{text}"))
         fig.update_layout(template="simple_white", height=260, margin=dict(l=10, r=10, t=10, b=10))
         mostrar(fig)
-        st.caption("Promedio de los días registrados. Responde a la causa de la dotación ajustada sin respaldo de datos.")
+        st.caption("Promedio de los días registrados.")
 
 
 # --------------------------------------------------------------------- 3. escenarios
 def pagina_escenarios():
     from poc.preparar import leer_resumen
     st.markdown("<div class='encabezado'><div><div class='titulo'>Escenarios</div>"
-                "<div class='sub'>Etapa 4 del marco metodológico (OE4, objetivo específico 4): ¿dónde está el cuello de botella?</div></div></div>",
+                "<div class='sub'>¿Dónde está el cuello de botella?</div></div></div>",
                 unsafe_allow_html=True)
     res = leer_resumen()
     hip = res["hipotesis"]
@@ -974,12 +923,10 @@ def pagina_escenarios():
          "la sala se satura antes que los puestos", not hip["Hipótesis respaldada"]),
         ("Se satura la sala desde", f"{coma(hip['Tasa a la que se satura la sala'], 0)} /h", "agendados por hora en el peak", False),
         ("Se saturan los puestos desde", f"{coma(hip['Tasa a la que se saturan los puestos'], 0)} /h", "uso sobre 85 %", False),
-        ("Ley de Little (informe 2)", "52 /h", "estimación con un acompañante", False),
+        ("Estimación previa (Little)", "52 /h", "estimación con un acompañante", False),
         ("Recepción calibrada", f"{coma(res['t_ventanilla'], 2)} min", "por paciente, para reproducir 8 min de espera", False),
     ])
-    st.caption("Con un acompañante por paciente. El contraste tiene un límite que el marco metodológico declara: como la "
-               "recepción se calibra para reproducir la espera de 8 minutos, la calibración favorece de antemano a la hipótesis. "
-               "Se confirma recién con la demanda real por franja.")
+    st.caption("Con un acompañante por paciente.")
     b = db.leer("esc_barrido")
     fig = go.Figure()
     fig.add_trace(go.Scatter(x=b["Agendados por hora en el peak"], y=b["Personas en la sala, peor franja (prom.)"],
@@ -1064,7 +1011,7 @@ def pagina_escenarios():
 def pagina_verificacion():
     from poc.preparar import leer_resumen
     st.markdown("<div class='encabezado'><div><div class='titulo'>Verificación y validación</div>"
-                "<div class='sub'>Etapa 5 del marco metodológico (OE5): ¿la herramienta calcula bien y se parece al servicio?</div></div></div>",
+                "<div class='sub'>¿La herramienta calcula bien y se parece al servicio?</div></div></div>",
                 unsafe_allow_html=True)
     res = leer_resumen()
     erl, val = res["erlang"], res["validez"]
@@ -1084,8 +1031,7 @@ def pagina_verificacion():
     kpis([(a, "Aprobada" if ok else "No aprobada", f"{b}. {c}", not ok) for a, b, c, ok in filas])
 
     st.markdown("#### 1. Lo calculado desde el registro contra lo que observó el simulador")
-    st.caption("El módulo de indicadores solo lee el registro; el simulador mira la sala minuto a minuto por su cuenta. Si "
-               "difieren, hay un error de cálculo. Concuerda si el error es de 5 % o menos.")
+    st.caption("Concuerda si el error es de 5 % o menos.")
     c = db.leer("ver_concordancia")
     tabla(c.groupby("Indicador").agg(**{"Franjas comparadas": ("Concuerda", "size"), "Concuerdan (%)": ("Concuerda", lambda x: 100 * x.mean()),
                                          "Error medio": ("Calculado", lambda x: 0)}).drop(columns="Error medio").reset_index())
@@ -1094,8 +1040,6 @@ def pagina_verificacion():
     res_l = lt.drop(columns="Réplica").agg(["mean", "min", "max"])
     res_l.index = ["Promedio", "Mínimo", "Máximo"]
     tabla(res_l.reset_index().rename(columns={"index": ""}), decimales=3)
-    st.caption("Pacientes esperando en promedio (L) contra llegadas por minuto por espera promedio. La pequeña diferencia viene "
-               "de que el simulador mira cada minuto y el registro guarda la hora exacta.")
     st.markdown("#### 3. Modelo analítico")
     st.markdown(f"Con {coma(erl['Llegadas por minuto'], 1)} llegadas por minuto, 7 puestos y {coma(erl['Minutos de atención (exponencial)'], 1)} "
                 f"minutos de atención exponencial, la fórmula de Erlang C da {coma(erl['Espera en la fila, Erlang C (min)'], 2)} minutos "
@@ -1103,14 +1047,13 @@ def pagina_verificacion():
     st.markdown("#### 4. Condiciones extremas y calidad de datos")
     e2 = ext.copy(); e2["Aprobada"] = e2["Aprobada"].map({1: "Sí", 0: "No", True: "Sí", False: "No"})
     tabla(e2)
-    st.markdown("#### 5. Para revisar con la jefatura")
+    st.markdown("#### 5. Validez aparente")
     st.markdown(f"- Espera promedio del escenario base: **{coma(val['Espera promedio (min)'], 1)} min** (± {coma(val['IC 95 % (±min)'], 1)}); "
                 "el servicio declaró 8 minutos.\n"
                 f"- Franja con más llegadas: {val['Franja con más llegadas']} (declarado: peak de 8:00 a 10:00).\n"
                 f"- Franjas con la sala sobre las 14 sillas: {val['Franjas con la sala sobre las 14 sillas (promedio)']}; "
-                f"en la peor, {coma(val['Personas en la sala en la peor franja (promedio)'], 0)} personas en promedio.\n"
-                "- En la misma reunión se revisa la pestaña Ventanilla (uso real), para confirmar que se puede usar sin interrumpir la atención.")
-    st.markdown("#### Registro (OE1): cobertura del proceso")
+                f"en la peor, {coma(val['Personas en la sala en la peor franja (promedio)'], 0)} personas en promedio.")
+    st.markdown("#### Registro: cobertura del proceso")
     tabla(cubre_el_proceso().assign(Cubierta="Sí"))
 
 
@@ -1119,11 +1062,8 @@ def pagina_aprende():
     st.markdown("<div class='encabezado'><div><div class='titulo'>El modelo que aprende</div>"
                 "<div class='sub'>Un modelo que se reentrena con lo que registra y marca el personal</div></div></div>",
                 unsafe_allow_html=True)
-    st.markdown("No hay datos reales del laboratorio. El modelo **parte con supuestos** (lo declarado por el servicio y lo "
-                "supuesto en el informe 2) y **aprende de cada día registrado**: cada supuesto vale como unos pocos datos, así que "
-                "con pocos días manda el supuesto y con muchos manda lo observado. Se separa en tres submodelos.")
-    st.caption(f"Ahora usa {n_hist} días (barra lateral). Al lado de cada valor está el verdadero del hospital virtual, que el "
-               "modelo nunca ve, para comprobar que se acerca.")
+    st.caption(f"Aprendido con {n_hist} días de registro. Al lado de cada valor, el verdadero del hospital virtual, "
+               "que el modelo no ve.")
     prior, mundo = Prior(), Mundo()
     ml, md, mo = modelo.llegadas, modelo.despacho, modelo.ocupacion
     ref = verdad_de_referencia()
@@ -1169,8 +1109,7 @@ def pagina_aprende():
         tt = md.resumen_funcionarias()
         tt["Verdad"] = tt["Funcionaria"].map(lambda k: mundo.velocidad_func.get(k, np.nan) / g)
         tabla(tt, decimales=2)
-        st.caption("1 = promedio del equipo; 1,2 = se demora 20 % más. Sirve para estimar cuándo se libera cada puesto, no "
-                   "para evaluar a nadie.")
+        st.caption("1 = promedio del equipo; 1,2 = se demora 20 % más.")
 
     st.markdown("#### Cómo aprende con los días")
     cal = db.leer("calibracion")
@@ -1192,9 +1131,6 @@ def pagina_aprende():
         for c_ in ["Solo supuestos", "Calibrado"]:
             sub[c_] = [f"{coma(100 * v, 0)} %" if ("rango" in m or "Acierto" in m) else coma(v, 2) for v, m in zip(sub[c_], sub["Medida"])]
         tabla(sub)
-        st.markdown("El total de pacientes del día no se puede acertar mejor que unos ±5: quién falta y cuántas urgencias "
-                    "llegan es azar. El estado de la sala se acierta 9 de cada 10 veces con o sin calibrar, porque pesa más lo "
-                    "que varía el juicio del personal.")
 
 
 # --------------------------------------------------------------------- pruebas de rigor
@@ -1277,27 +1213,11 @@ def pagina_rigor():
     n_tipos = len(cat) - len(rigor.NIVELES_ESTRES)
     umbral = Mundo().umbral_colapso
     n_dias = dias["dia"].nunique()
-    st.markdown(f"Cada día de prueba se vive **dos veces con los mismos pacientes virtuales**: una sin la herramienta y "
-                f"otra con ella (y una tercera con la herramienta pero sin el modo por defecto). Son {n_tipos} tipos de "
-                f"día, {n_dias} días de cada uno, ninguno usado para entrenar el modelo.")
-    with st.expander("Qué significa \"sin\" y \"con\" la herramienta"):
-        c1, c2 = st.columns(2)
-        c1.markdown("**Sin la herramienta**\n"
-                    "- El turno planificado de siempre: 7 puestos hasta las 10:00, 5 después y 2 ventanillas (o el turno "
-                    "del tipo de día).\n- Al paciente solo se le puede decir la hora de su cita.\n"
-                    "- Nadie cambia nada durante el día. En la realidad la jefatura reacciona a ojo, así que la diferencia "
-                    "real sería algo menor que la que se ve aquí.")
-        c2.markdown("**Con la herramienta** (lo mismo que hace el panel)\n"
-                    "- Antes de abrir: dotación recomendada por franja, cuidando la espera y que la sala no colapse.\n"
-                    "- Cada hora: se recalcula la dotación de las dos horas siguientes con lo registrado.\n"
-                    "- En ventanilla: a cada paciente se le dice a qué hora lo llamarán (se recalcula cada 15 min). Si "
-                    f"faltan {rigor.SALE_SI_FALTAN} min o más, puede salir y volver {rigor.VUELVE_ANTES} min antes de la "
-                    "hora más temprana probable.\n"
-                    "- Detector de imprevistos: si el día se sale de lo aprendido, abre todo lo disponible y da horas "
-                    "con margen amplio (modo por defecto), hasta que pase una hora sin señales.")
+    st.caption(f"Los mismos pacientes virtuales, sin y con la herramienta: {n_tipos} tipos de día, {n_dias} días de "
+               "cada uno, ninguno usado para entrenar el modelo.")
 
     t1, t2, t3, t4, t5 = st.tabs(["Sin y con la herramienta", "Tipos de día", "Imprevistos: ¿se da cuenta?",
-                                  "Prueba de estrés", "Resultados para el informe"])
+                                  "Prueba de estrés", "Resultados"])
     con = dias[dias["brazo"] == rigor.BRAZOS[1]].copy()
     det = con.groupby("tipo", sort=False).agg(
         dias_=("dia", "size"), detecto=("detecto", "sum"), hora=("hora_deteccion", "median"),
@@ -1334,9 +1254,7 @@ def pagina_rigor():
             kp.append((et, f"{coma(b, 0)}{un}", f"sin la herramienta: {coma(a, 0)}{un}", False))
         kpis(kp)
         tabla(_formato_tabla_comparar(rigor.comparar(sub)), decimales=1)
-        st.caption("Promedio de los días. \"Días en que empeora\" cuenta los días en que la herramienta quedó peor que "
-                   "sin ella en esa medida. La espera por el puesto se cuenta desde la hora de la cita, porque quien "
-                   "llega antes espera su turno por regla.")
+        st.caption("Promedio de los días.")
         ejemplo = st.selectbox("Ver un día de ejemplo", list(nombre)[:n_tipos], format_func=nombre.get, key="rig_ej")
         g1, g2 = st.columns(2)
         with g1:
@@ -1347,18 +1265,11 @@ def pagina_rigor():
             mostrar(grafico_rigor_plan(planes, ejemplo, rigor.BRAZOS[:2]))
         st.markdown("**¿Se cumple la hora que se le dijo al paciente?**")
         mostrar(grafico_error_hora(pac, ejemplo))
-        st.caption("Sin la herramienta la única hora que se le puede dar es la de su cita. Con la herramienta se le dice "
-                   "la hora estimada al confirmar en ventanilla.")
 
     # ---------------------------------------------------------------- 2
     with t2:
-        st.markdown("Los días se catalogan en tres clases: días en que el modelo se comporta como se espera, días en que "
-                    "acierta en algo y falla en otras cosas, y días en que predice fuera de lugar. La clase sale del "
-                    "pronóstico hecho **antes de abrir** (cuántas personas habrá en la sala minuto a minuto, solo con la "
-                    "agenda y el turno), comparado con el de un día común: hasta 1,5 veces el error, **como lo espera**; "
-                    "hasta 3 veces, **a medias**; más, **fuera de lugar**. La última columna muestra lo otro que se "
-                    "aprende: **durante el día** el pronóstico de la hora de llamado se corrige solo, porque parte de "
-                    "lo registrado.")
+        st.caption("Según el error del pronóstico antes de abrir, frente al de un día común: hasta 1,5 veces, como lo "
+                   "espera; hasta 3 veces, a medias; más, fuera de lugar.")
         cl = rigor.clasificar_tipos(dias)
         vista = pd.DataFrame({
             "Tipo de día": cl["tipo"].map(nombre),
@@ -1381,8 +1292,7 @@ def pagina_rigor():
             return sty.map(lambda v: f"color:{ROJO}; font-weight:700" if v == "Fuera de lugar" else
                            ("font-weight:700" if v == "A medias" else ""), subset=["Cómo se comporta el modelo"])
         tabla(vista, estilo=_clase)
-        st.caption(f"Promedio de {n_dias} días por tipo. \"Dentro\": situaciones que el modelo vio o que conoce de "
-                   "antemano (la agenda y el turno son entradas). \"Fuera\": nunca las vio.")
+        st.caption(f"Promedio de {n_dias} días por tipo.")
         elegido = st.selectbox("Detalle de un tipo de día", cl["tipo"].tolist(), format_func=nombre.get, key="rig_tipo")
         st.markdown(f"**{nombre[elegido]}.** {cat.set_index('tipo').loc[elegido, 'descripcion']}")
         tabla(_formato_tabla_comparar(rigor.comparar(dias, elegido)), decimales=1)
@@ -1390,17 +1300,8 @@ def pagina_rigor():
 
     # ---------------------------------------------------------------- 3
     with t3:
-        st.markdown("La pregunta: cuando ocurre algo que el modelo nunca vio, **¿es capaz de saber que su "
-                    "predicción va a fracasar?** Cada media hora, el detector compara lo que va pasando con lo que el "
-                    "modelo aprendió:")
-        st.markdown("- **Llegadas de la última hora**, con hora y de urgencia, frente a lo que el modelo considera posible "
-                    "con la agenda del día (99 de cada 100 días simulados).\n"
-                    "- **Duración de las tomas y de la ventanilla** en la última hora frente a lo aprendido.\n"
-                    "- **Si se cumple la hora anunciada**: si a los últimos llamados los llamaron más de 15 min tarde.\n\n"
-                    "Si las señales apuntan a **sobrecarga**, avisa y pasa al modo por defecto. Si apuntan a **holgura** "
-                    "(llega menos gente), solo avisa. Con cualquier señal, ese día deja de ofrecer a los pacientes salir "
-                    "de la sala: la prueba mostró que, cuando el día se sale de lo aprendido, a quien sale lo pueden "
-                    "llamar antes de que vuelva.")
+        st.caption("Cada media hora compara las llegadas, la duración de las atenciones y la hora anunciada con lo "
+                   "aprendido.")
         kpis([
             ("Imprevistos detectados", f"{int(fuera['alguno'].sum())} de {int(fuera['dias_'].sum())}",
              f"días fuera de lo aprendido con aviso: {int(fuera['detecto'].sum())} de sobrecarga y "
@@ -1415,11 +1316,7 @@ def pagina_rigor():
             "Avisó holgura": det["holgura"].astype(str) + " de " + det["dias_"].astype(str),
             "Minutos en modo por defecto (prom.)": det["defecto"],
         }), decimales=0)
-        st.caption("Que avise en la agenda recargada o con dos funcionarias menos puede ser correcto: la sala sí se "
-                   "sobrecarga, aunque el modelo conozca la agenda y el turno.")
         st.markdown("#### ¿Sirve el modo por defecto o basta con recalcular cada hora?")
-        st.markdown("Para responder a \"¿voy a tomar acciones que puedan empeorar mi situación?\", en los días fuera de lo "
-                    "aprendido se comparan las tres formas de trabajar.")
         fuera_dias = dias[dias["tipo"].isin(fuera["tipo"])]
         filas = []
         for col, _ in rigor.METRICAS:
@@ -1438,8 +1335,7 @@ def pagina_rigor():
 
     # ---------------------------------------------------------------- 4
     with t4:
-        st.markdown("\"Cuál es el límite, cuál es el punto de estrés máximo que el modelo es capaz de cubrir.\" Se "
-                    "multiplica la demanda (citas y urgencias) hasta que la herramienta deja de dar abasto.")
+        st.caption("La demanda (citas y urgencias) se multiplica hasta que la herramienta deja de dar abasto.")
         medidas = ["Esperan más de 30 min en la sala (%)", "Minutos con la sala colapsada",
                    "Espera hasta la ventanilla P90 (min)", "Error de la hora anunciada (min)", "Horas de personal"]
         ver = st.segmented_control("Medida", medidas, default=medidas[0], key="rig_estres") or medidas[0]
@@ -1476,37 +1372,18 @@ def pagina_rigor():
 
     # ---------------------------------------------------------------- 5
     with t5:
-        st.markdown("Frases para la sección de resultados, calculadas con estas pruebas. Todos los valores salen del "
-                    "hospital virtual (datos sintéticos): muestran cómo se comporta la herramienta, no la mejora que "
-                    "tendría la sala real.")
         for f_ in frases_informe(dias, cat, nombre, det, quiebre):
             st.markdown(f"- {f_}")
-        st.markdown("#### Lo que el núcleo no hace y la propuesta sí (potencial)")
+        st.caption("Valores del hospital virtual (datos sintéticos).")
+        st.markdown("#### Potencial de la propuesta completa")
         antic = dias.loc[(dias["tipo"] == "normal") & (dias["brazo"] == rigor.BRAZOS[0]), "Llegan antes de su hora (min)"].mean()
         st.markdown(
-            f"- **Avisar al paciente antes de que salga de su casa.** Hoy los pacientes llegan en promedio {coma(antic, 0)} "
-            "minutos antes de su hora y la herramienta no puede cambiarlo, porque solo habla con ellos en la ventanilla. "
-            "Con un mensaje el día anterior o esa mañana con su hora estimada, podrían llegar unos 10 minutos antes.\n"
-            "- **Correr citas el día anterior** cuando el plan muestra colapso (ya está en el Plan del día; esta prueba "
-            "no lo usa).\n"
+            f"- **Avisar al paciente antes de que salga de su casa.** Hoy llegan {coma(antic, 0)} min antes de su hora; "
+            "con su hora estimada podrían llegar unos 10 min antes.\n"
+            "- **Correr citas el día anterior** cuando el plan muestra colapso.\n"
             "- **Sensores de ocupación** en vez de los toques del personal.\n"
-            "- **Aprender los imprevistos**: con años de registro real, los brotes de invierno dejarían de ser imprevistos.\n"
-            "- **Registro real en vez de pacientes virtuales**: los mismos submodelos se calibran sin cambiar el código.")
-        st.markdown("#### Alcances de esta prueba")
-        st.markdown(
-            "- Sin la herramienta se supone que nadie reacciona durante el día; en la realidad la jefatura reacciona a ojo.\n"
-            "- El hospital virtual usa la misma estructura de colas que el modelo: la prueba mide cómo responde la "
-            "herramienta a situaciones distintas, no si la estructura representa a la sala real.\n"
-            "- Quien sale y vuelve no altera la fila en esta prueba; si no alcanza a volver, se cuenta aparte.")
-        st.markdown("#### Lo que la prueba obligó a corregir")
-        st.markdown(
-            "- **La dotación ahorraba personal llenando la sala.** La primera versión solo cuidaba la espera: en el primer día "
-            "común de prueba usaba 39 horas de personal en vez de 63,5, pero la sala pasaba 131 minutos colapsada en vez de 86. "
-            "Ahora los puestos también deben evitar el colapso en 9 de cada 10 simulaciones.\n"
-            "- **Salir de la sala era riesgoso en días raros.** De 44 pacientes que salieron, 29 no alcanzaron a volver, "
-            "todos en días fuera de lo aprendido (todos llegan temprano, o brote, accidente y ventanilla caída sin el "
-            "modo por defecto). En días comunes nunca falló. Ahora, con cualquier señal del detector, ese día no se "
-            "ofrece salir.")
+            "- **Aprender los imprevistos** con años de registro real.\n"
+            "- **Registro real** en vez de pacientes virtuales: los mismos submodelos, sin cambiar el código.")
 
 
 def frases_informe(dias, cat, nombre, det, quiebre) -> list[str]:
@@ -1573,9 +1450,9 @@ GENERACION = [
 
 def pagina_como():
     st.markdown("<div class='encabezado'><div><div class='titulo'>Cómo funciona</div>"
-                "<div class='sub'>Cómo se alinea con el informe, cómo se generan los datos y qué significa cada número</div></div></div>",
+                "<div class='sub'>Objetivos, datos de la simulación y qué entra y sale de cada submodelo</div></div></div>",
                 unsafe_allow_html=True)
-    st.markdown("#### Cómo se alinea con el informe 2")
+    st.markdown("#### Objetivos y dónde se ven")
     tabla(pd.DataFrame([
         ("OE1", "Registro de eventos", "Tótem, ventanilla y puestos: un clic por evento, reglas de consistencia", "Simulación y Ventanilla (uso real)"),
         ("OE2", "Simulador", "Hospital virtual con SimPy, escenario base calibrado a 8 minutos de espera", "Escenarios"),
@@ -1584,20 +1461,13 @@ def pagina_como():
         ("OE5", "Verificación y validación", "Las cinco pruebas y el protocolo con datos reales", "Verificación"),
         ("Además", "Submodelos que aprenden", "Llegadas, despacho y ocupación física, reentrenados con cada día", "El modelo que aprende"),
     ], columns=["Objetivo", "Módulo", "Qué hace", "Dónde se ve"]))
-    st.caption("Técnicas y herramientas de la Tabla 6 del marco metodológico: Python, SimPy, SQLite, pandas, NumPy, Streamlit, "
-               "Plotly, SciPy, pytest y Git.")
+    st.caption("Herramientas: Python, SimPy, SQLite, pandas, NumPy, Streamlit, Plotly, SciPy, pytest y Git.")
 
     st.markdown("#### Cómo se generan los pacientes virtuales")
-    st.markdown("No hay datos reales del laboratorio, así que un hospital virtual fabrica los días. Sus valores son "
-                "inventados para la demostración y el modelo no los ve: solo ve lo que registraría el hospital real "
-                "(agenda, turno, clics de ventanilla y puestos, toques del personal). Cada día se arma así:")
+    st.caption("Valores inventados para la demostración. El modelo no los ve: solo ve lo que registraría el hospital.")
     tabla(pd.DataFrame(GENERACION, columns=["Paso", "Cómo se sortea", "Valor del hospital virtual"]))
     st.caption("Es el mismo criterio de las aerolíneas con sus pasajeros: de cada reserva se sortea si se presenta y a "
                "qué hora, y con eso se ve cuánto se llena la sala.")
-
-    st.markdown("#### Qué significa cada número")
-    for t_, d_ in GLOSARIO:
-        st.markdown(f"**{t_}.** {d_}")
 
     st.markdown("#### Entradas y salidas")
     fuentes = {"1. Llegadas": "Agenda, número del tótem y confirmación en ventanilla", "2. Despacho": "Clics de ventanilla y puestos, turno del día",
@@ -1618,19 +1488,8 @@ def pagina_como():
         st.markdown("#### De dónde sale cada supuesto")
         tabla(pd.DataFrame(FICHA, columns=["Parámetro", "Valor inicial", "Origen", "Cómo se aprende"]))
 
-    st.markdown("#### Alcances")
-    st.markdown(
-        "- Funciona con los eventos de la pantalla de recepción y de los puestos. Si falta uno, el modelo lo estima.\n"
-        "- Las recomendaciones de dotación y de correr citas son un apoyo: la decisión es de la jefatura.\n"
-        "- Con sensores de ocupación, la medición de la sala sería automática y el modelo aprendería más rápido.\n"
-        "- Los datos de esta prueba son de un hospital virtual cuyos valores (citas por hora, asistencia, velocidades, "
-        "acompañantes) son inventados para la demostración. Con el registro real se calibran los mismos submodelos sin cambiar el código.\n"
-        "- El hospital virtual usa la misma estructura de colas que el modelo: la prueba muestra que el modelo aprende bien "
-        "y que la herramienta calcula bien, no que la estructura represente a la sala real. Eso se comprueba con el "
-        "protocolo de validación con datos reales (OE5).")
 
-
-# El menú va de lo que hace la herramienta a en qué se basa, cómo falla y los objetivos del informe.
+# El menú va de lo que hace la herramienta a en qué se basa, cómo falla y la validación.
 pg = st.navigation({
     "La herramienta": [
         st.Page(pagina_simulacion, title="Simulación", url_path="simulacion", default=True),
@@ -1644,7 +1503,7 @@ pg = st.navigation({
     "Forzarlo a fallar": [
         st.Page(pagina_rigor, title="Pruebas de rigor", url_path="rigor"),
     ],
-    "Objetivos del informe": [
+    "Validación": [
         st.Page(pagina_escenarios, title="Escenarios", url_path="escenarios"),
         st.Page(pagina_verificacion, title="Verificación", url_path="verificacion"),
     ],
