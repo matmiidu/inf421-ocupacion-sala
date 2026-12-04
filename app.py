@@ -1694,14 +1694,24 @@ def pagina_como():
         "protocolo de validación con datos reales (OE5).")
 
 
-pg = st.navigation([
-    st.Page(pagina_simulacion, title="Simulación", url_path="simulacion", default=True),
-    st.Page(pagina_real, title="Ventanilla (uso real)", url_path="ventanilla"),
-    st.Page(pagina_plan, title="Plan del día", url_path="plan"),
-    st.Page(pagina_escenarios, title="Escenarios", url_path="escenarios"),
-    st.Page(pagina_verificacion, title="Verificación", url_path="verificacion"),
-    st.Page(pagina_aprende, title="El modelo que aprende", url_path="aprende"),
-    st.Page(pagina_rigor, title="Pruebas de rigor", url_path="rigor"),
-    st.Page(pagina_como, title="Cómo funciona", url_path="como-funciona"),
-], position="top")
+# El menú sigue el orden de lo que pidió el profesor: qué hace la herramienta, en qué se basa,
+# cómo falla (25-11) y, al final, los objetivos específicos del informe (18-11).
+pg = st.navigation({
+    "La herramienta": [
+        st.Page(pagina_simulacion, title="Simulación", url_path="simulacion", default=True),
+        st.Page(pagina_real, title="Ventanilla (uso real)", url_path="ventanilla"),
+        st.Page(pagina_plan, title="Plan del día", url_path="plan"),
+    ],
+    "¿En qué se basa?": [
+        st.Page(pagina_aprende, title="El modelo que aprende", url_path="aprende"),
+        st.Page(pagina_como, title="Cómo funciona", url_path="como-funciona"),
+    ],
+    "Forzarlo a fallar": [
+        st.Page(pagina_rigor, title="Pruebas de rigor", url_path="rigor"),
+    ],
+    "Objetivos del informe": [
+        st.Page(pagina_escenarios, title="Escenarios", url_path="escenarios"),
+        st.Page(pagina_verificacion, title="Verificación", url_path="verificacion"),
+    ],
+}, position="top")
 pg.run()
