@@ -94,7 +94,7 @@ def avisos(dot, pr, pr_plan, registro: pd.DataFrame, t: float, personas_ahora: f
             n_nec = int(tab.loc[a:b, necesita].max())
             out.append(Aviso(
                 "pronto",
-                f"Entre las {a_hora(max(inicio(a), t))} y las {fin(b)} {_plural(n_nec, "basta", "bastan")} {n_nec} en {donde}: "
+                f"Entre las {a_hora(max(inicio(a), t))} y las {fin(b)} {_plural(n_nec, 'basta', 'bastan')} {n_nec} en {donde}: "
                 f"{sobra} {_plural(sobra, uno, varios)} {_plural(sobra, 'puede', 'pueden')} apoyar en otra tarea",
                 "Con menos personas la espera igual queda dentro de la meta. Es capacidad ociosa: sirve para reforzar "
                 "recepción, preparar insumos o cubrir colaciones sin que se forme fila.", True))

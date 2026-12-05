@@ -24,7 +24,7 @@ pip install -r requirements.txt
 python -m poc.preparar        # crea datos/poc.db y precalcula escenarios, verificación, validación y pruebas de rigor (unos 15 minutos)
 python -m poc.rigor           # vuelve a correr solo las pruebas de rigor (usa todos los núcleos del computador)
 streamlit run app.py          # abre el panel en http://localhost:8501
-python -m pytest              # 37 pruebas automatizadas
+python -m pytest              # 38 pruebas automatizadas
 ```
 
 ## Páginas
@@ -36,7 +36,7 @@ python -m pytest              # 37 pruebas automatizadas
 | Plan del día | Jefatura | Cuántas personas hacen falta en recepción y en los puestos en cada franja; mapa de calor; espera por etapa; citas que conviene correr; patrón histórico | OE3 |
 | Escenarios | Informe | 81 escenarios con 30 réplicas; contraste de la hipótesis de diagnóstico; sensibilidad; probar un escenario | OE2 y OE4 |
 | Verificación | Informe | Las cinco pruebas: estado verdadero, ley de Little, Erlang C, condiciones extremas y validez aparente | OE5 |
-| El modelo que aprende | Informe | Los tres submodelos del profesor (llegadas, despacho y ocupación física), cómo aprenden y su validación | Sugerencia del profesor |
+| El modelo que aprende | Informe | Los tres submodelos del profesor (llegadas, despacho y ocupación física), cómo aprenden y su validación con MAE, RMSE y una referencia sin modelo | Sugerencia del profesor |
 | Pruebas de rigor | Informe | Cada día de prueba vivido sin y con la herramienta con los mismos pacientes; 10 tipos de día (de un día común a extremos impensables) clasificados como "como lo espera", "a medias" o "fuera de lugar"; detector de imprevistos con modo por defecto; prueba de estrés hasta x2,5 la demanda; frases para el informe | Sugerencia del profesor del 25-11 |
 | Cómo funciona | Todos | Qué dijo el profesor y cómo quedó, alineación con el informe 2, qué significa cada número y alcances | |
 

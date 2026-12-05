@@ -1,0 +1,403 @@
+﻿=====================================================================
+  PANEL DE LA SALA DE TOMA DE MUESTRAS
+  GUIA PASO A PASO PARA ABRIRLO Y USARLO
+  Prueba de concepto - Modulo Integrador INF-421
+=====================================================================
+
+Esta guia explica, sin saltarse nada, como abrir el panel en tu
+computador y como usarlo. Si sigues los pasos en orden, no necesitas
+saber programar ni escribir comandos.
+
+Tiempo total la primera vez: entre 10 y 20 minutos.
+Las veces siguientes: menos de 1 minuto.
+
+
+---------------------------------------------------------------------
+INDICE
+---------------------------------------------------------------------
+  PARTE A. Lo que necesitas antes de empezar
+  PARTE B. Pasos en Windows
+  PARTE C. Pasos en Mac
+  PARTE D. Como usar el panel (recorrido para la presentacion)
+  PARTE E. Como cerrarlo y como volver a abrirlo
+  PARTE F. Problemas comunes y como resolverlos
+  PARTE G. Que contiene la carpeta
+
+
+=====================================================================
+PARTE A. LO QUE NECESITAS ANTES DE EMPEZAR
+=====================================================================
+
+1. Un computador con Windows 10 u 11, o un Mac.
+   (No funciona en el celular ni en una tablet.)
+
+2. Conexion a internet, SOLO la primera vez (para instalar).
+   Despues el panel funciona sin internet.
+
+3. Unos 700 MB libres en el disco.
+
+4. Un navegador: Chrome, Edge, Firefox, Opera o Safari. Cualquiera sirve.
+
+5. El archivo "prueba_concepto_para_compartir.zip" que te mandaron.
+
+6. Python 3.11 o mas nuevo. Python es el programa que hace funcionar
+   el panel. Si no lo tienes:
+   - En Windows, el mismo panel te ofrece instalarlo solo (Paso B4).
+   - Si eso no funciona, se instala a mano en 5 minutos (Paso B3).
+
+Nada de esto toca otros programas de tu computador. Todo lo que se
+instala para el panel queda dentro de su carpeta (salvo Python).
+
+
+=====================================================================
+PARTE B. PASOS EN WINDOWS
+=====================================================================
+
+---------------------------------------------------------------------
+PASO B1. Guardar el zip
+---------------------------------------------------------------------
+  1. Descarga el archivo "prueba_concepto_para_compartir.zip"
+     (de WhatsApp, Drive o donde te lo hayan mandado).
+  2. Muevelo al Escritorio, para encontrarlo facil.
+
+---------------------------------------------------------------------
+PASO B2. Descomprimir el zip  (MUY IMPORTANTE)
+---------------------------------------------------------------------
+  1. Haz clic DERECHO sobre "prueba_concepto_para_compartir.zip".
+  2. Elige "Extraer todo..." (en Windows 11 puede aparecer arriba de
+     todo o dentro de "Mostrar mas opciones").
+  3. En la ventana que aparece, aprieta "Extraer".
+  4. Se abre una carpeta nueva. Dentro hay otra carpeta llamada
+     "prueba_concepto". Entra a ella.
+
+  OJO: si haces doble clic en el zip, Windows te MUESTRA lo que hay
+  dentro, pero NO lo descomprime. Desde ahi el panel no funciona.
+  Tienes que usar "Extraer todo...".
+
+  Dentro de "prueba_concepto" debes ver, entre otros:
+     Abrir panel (Windows).bat
+     Abrir panel (Mac).command
+     GUIA PASO A PASO - como abrir el panel.txt   (este archivo)
+     app.py
+     carpetas: datos, poc, tests
+
+---------------------------------------------------------------------
+PASO B3. Instalar Python a mano  (solo si no lo tienes)
+---------------------------------------------------------------------
+  Si no sabes si lo tienes, saltate este paso y ve al B4: el panel te
+  avisa si falta.
+
+  1. Entra a https://www.python.org/downloads/
+  2. Aprieta el boton amarillo grande "Download Python 3.x.x".
+  3. Abre el archivo descargado (python-3.x.x-amd64.exe).
+  4. En la PRIMERA pantalla del instalador, ABAJO, MARCA la casilla:
+        [x] Add python.exe to PATH
+     Este es el paso que mas se olvida. Si no lo marcas, el panel no
+     encuentra Python.
+  5. Aprieta "Install Now".
+  6. Si Windows pregunta "Quieres permitir que esta aplicacion haga
+     cambios?", responde "Si".
+  7. Espera a que diga "Setup was successful" y aprieta "Close".
+
+---------------------------------------------------------------------
+PASO B4. Abrir el panel por primera vez
+---------------------------------------------------------------------
+  1. Dentro de la carpeta "prueba_concepto", haz DOBLE CLIC en:
+        Abrir panel (Windows).bat
+     (Puede aparecer solo como "Abrir panel (Windows)", con un icono
+     de engranaje o de ventana. Es ese.)
+
+  2. Puede aparecer un aviso azul: "Windows protegio su PC".
+     Es normal: aparece con cualquier archivo descargado de internet.
+       a. Aprieta "Mas informacion" (texto subrayado).
+       b. Aprieta el boton "Ejecutar de todas formas".
+
+  3. Se abre una VENTANA NEGRA. NO LA CIERRES.
+
+  4. Si dice "No se encontro Python en este computador":
+       - Si pregunta "Instalar Python ahora [S,N]?", escribe S y
+         aprieta Enter. Espera. Si Windows pide permiso, di "Si".
+         Cuando termine, el panel sigue solo.
+       - Si en cambio te muestra los pasos para instalarlo a mano,
+         sigue el PASO B3 y despues vuelve a hacer doble clic en
+         "Abrir panel (Windows).bat".
+
+  5. La ventana dice "PRIMERA VEZ: se instalan las librerias del
+     panel". Van a pasar muchas lineas de texto (Collecting...,
+     Downloading..., Installing...). Es normal.
+     Tarda entre 2 y 10 minutos segun tu internet.
+     NO cierres la ventana mientras tanto.
+
+  6. Cuando termine, la ventana dice:
+        Abriendo el panel en el navegador: http://localhost:8501
+     y se abre SOLO tu navegador con el panel.
+
+  7. Si el navegador no se abrio solo, abre tu navegador y escribe en
+     la barra de direcciones:
+        localhost:8501
+     y aprieta Enter.
+
+  Listo: ya estas en el panel. Sigue en la PARTE D.
+
+
+=====================================================================
+PARTE C. PASOS EN MAC
+=====================================================================
+
+---------------------------------------------------------------------
+PASO C1. Descomprimir
+---------------------------------------------------------------------
+  1. Descarga "prueba_concepto_para_compartir.zip".
+  2. Haz doble clic en el zip: en Mac eso SI lo descomprime.
+  3. Aparece la carpeta "prueba_concepto". Entra a ella.
+
+---------------------------------------------------------------------
+PASO C2. Instalar Python
+---------------------------------------------------------------------
+  El Python que trae el Mac suele ser antiguo, asi que conviene
+  instalar uno nuevo:
+  1. Entra a https://www.python.org/downloads/
+  2. Aprieta "Download Python 3.x.x".
+  3. Abre el archivo .pkg descargado y aprieta "Continuar" en todas
+     las pantallas, y "Instalar" al final. Pide tu clave del Mac.
+  4. Al terminar se abre una carpeta de Python: puedes cerrarla.
+
+---------------------------------------------------------------------
+PASO C3. Abrir el panel
+---------------------------------------------------------------------
+  1. En la carpeta "prueba_concepto", haz clic DERECHO (o Control +
+     clic) sobre:
+        Abrir panel (Mac).command
+  2. Elige "Abrir".
+  3. Si aparece "no se puede abrir porque es de un desarrollador no
+     identificado", aprieta "Abrir" en ese mismo aviso.
+     Si no aparece el boton "Abrir":
+       a. Ve a Ajustes del Sistema > Privacidad y seguridad.
+       b. Baja hasta el mensaje sobre "Abrir panel (Mac).command".
+       c. Aprieta "Abrir de todas formas".
+  4. Se abre la Terminal (ventana con texto). NO la cierres.
+     La primera vez instala las librerias (2 a 10 minutos).
+  5. Al terminar se abre el navegador con el panel.
+     Si no se abre, escribe en el navegador:  localhost:8501
+
+  Si dice "permiso denegado": abre la app Terminal, escribe
+     cd
+  deja un espacio, arrastra la carpeta "prueba_concepto" a la
+  Terminal, aprieta Enter, y despues escribe:
+     chmod +x "Abrir panel (Mac).command"
+  y aprieta Enter. Vuelve al paso C3.
+
+
+=====================================================================
+PARTE D. COMO USAR EL PANEL (RECORRIDO PARA LA PRESENTACION)
+=====================================================================
+
+El menu esta ARRIBA de la pantalla, en cuatro grupos:
+
+  La herramienta    : Simulacion, Ventanilla (uso real), Plan del dia
+  En que se basa    : El modelo que aprende, Como funciona
+  Forzarlo a fallar : Pruebas de rigor
+  Validacion        : Escenarios, Verificacion
+
+A la IZQUIERDA hay una barra lateral con:
+  - "Dia de la demostracion": cinco dias distintos para elegir.
+  - "Metas de espera": cuanto se acepta esperar (no hace falta tocarlas).
+  - "Dias de registro con que aprendio el modelo": con 0 el modelo
+    usa solo sus supuestos iniciales; con el maximo, todo lo que
+    aprendio. Sirve para mostrar como mejora al aprender.
+  Si no ves la barra, aprieta la flechita ">" arriba a la izquierda.
+
+IMPORTANTE: todos los pacientes son VIRTUALES y sus valores son
+inventados. No son datos del laboratorio.
+
+---------------------------------------------------------------------
+D1. Simulacion  (la pagina que se abre al entrar)
+---------------------------------------------------------------------
+Es el dia de la sala con pacientes virtuales. El reloj avanza solo:
+5 minutos del dia cada 15 segundos (la jornada completa dura unos
+25 minutos). Arriba hay botones para manejar el tiempo:
+
+  "+5 min", "+15 min", "+1 hora" : adelanta el reloj.
+  "Avance automatico"            : Pausa, Normal o Rapida.
+                                   Para presentar, conviene "Pausa" y
+                                   adelantar con los botones.
+  "Reiniciar"                    : vuelve el dia a las 8:00.
+  "Cerrar dia"                   : termina el dia y el modelo aprende
+                                   de el.
+  "Provocar un imprevisto"       : llegan urgencias que el modelo no
+                                   esperaba (accidente o brote), para
+                                   ver como reacciona.
+
+El recorrido de un paciente, en tres pasos:
+
+  1. TOTEM: el paciente saca numero.
+     Botones "Numero con hora" o "Numero de urgencia".
+  2. VENTANILLA:
+     a. Aprieta "Llamar numero": se llama al siguiente de la fila.
+     b. Aparece su ficha. Elige "Con hora" o "Urgencia".
+        Con hora: elige su "Cita" en la lista (ya viene marcada la que
+        trae el paciente virtual).
+        Urgencia: revisa "A que viene", "Edad" y "Programa" (vienen
+        marcados con lo que dice la orden del paciente virtual).
+     c. Opcional: "Acompanantes que se ven".
+     d. Aprieta "Confirmar". El paciente pasa a la fila de los puestos.
+  3. PUESTOS: cada puesto muestra si esta Libre, Atendiendo o Cerrado.
+     "Llamar al siguiente" en un puesto libre, y "Termino" cuando acaba.
+
+El panel muestra ademas:
+  - A que hora llaman y a que hora sale cada paciente, con su rango.
+  - Cuantas personas hay en la sala frente a las 14 sillas.
+  - Avisos en palabras: si falta o sobra personal, si la sala se va a
+    llenar, si alguien lleva mucho esperando.
+  - "Aplicar la dotacion recomendada desde ahora" (aparece cuando el
+    panel recomienda cambiar el personal): sigue el consejo y los
+    pacientes virtuales lo notan.
+
+Recorrido sugerido para presentar (unos 5 minutos):
+  1. Pon "Avance automatico" en Pausa.
+  2. Aprieta "+15 min" dos o tres veces: llegan pacientes.
+  3. Saca un "Numero de urgencia", llamalo en ventanilla y confirmalo.
+  4. Muestra a que hora lo llaman y los avisos al personal.
+  5. Si aparece "Aplicar la dotacion recomendada desde ahora",
+     aprietalo y avanza "+15 min": la fila baja.
+  6. "Provocar un imprevisto" > elige uno > "Provocar", avanza el
+     reloj y muestra el aviso del detector.
+  7. "Reiniciar" para dejarlo como al principio.
+
+---------------------------------------------------------------------
+D2. Ventanilla (uso real)
+---------------------------------------------------------------------
+Las mismas pantallas, pero sin pacientes virtuales y con la hora del
+computador: es como se usaria en el laboratorio de verdad.
+  - Si estas presentando fuera del horario 8:00 a 16:30, abre
+    "Probar a otra hora", elige una hora y aprieta "Usar esta hora".
+  - "Turno de hoy y agenda del dia": se fija cuantos puestos y
+    ventanillas hay y se puede cargar la agenda desde una planilla
+    ("Descargar planilla de ejemplo" muestra el formato).
+  - "Borrar lo de hoy" > "Si, borrar" deja todo en blanco.
+  Lo que anotes aqui queda solo en tu copia.
+
+---------------------------------------------------------------------
+D3. Plan del dia
+---------------------------------------------------------------------
+La vista de la jefatura antes de abrir: cuantas personas hacen falta
+en cada media hora, mapa de calor, donde se forma la espera, tiempos
+de cada cita y "Buscar citas para correr".
+
+---------------------------------------------------------------------
+D4. El resto de las paginas
+---------------------------------------------------------------------
+  El modelo que aprende : como aprende cada submodelo y cuanto acierta.
+  Como funciona         : esquema del modelo y objetivos.
+  Pruebas de rigor      : el hospital sin y con la herramienta, tipos
+                          de dia, imprevistos y prueba de estres.
+                          Tiene pestanas internas arriba.
+  Escenarios            : los 81 escenarios y la hipotesis.
+  Verificacion          : las cinco pruebas de que calcula bien.
+Estas paginas ya vienen calculadas: solo se miran.
+
+
+=====================================================================
+PARTE E. COMO CERRARLO Y COMO VOLVER A ABRIRLO
+=====================================================================
+
+CERRAR:
+  1. Cierra la pestana del navegador.
+  2. Cierra la VENTANA NEGRA (o la Terminal en Mac). Si solo cierras
+     el navegador, el panel sigue funcionando por detras.
+
+VOLVER A ABRIR:
+  Doble clic otra vez en "Abrir panel (Windows).bat" (o el de Mac).
+  Ya no instala nada: abre en menos de un minuto.
+
+ANTES DE PRESENTAR:
+  - Abrelo al menos una vez en tu casa, para que la instalacion ya
+    este hecha (en la universidad el internet puede ser lento).
+  - En el panel, aprieta "Reiniciar" para partir a las 8:00.
+
+
+=====================================================================
+PARTE F. PROBLEMAS COMUNES Y COMO RESOLVERLOS
+=====================================================================
+
+PROBLEMA: La ventana negra se abre y se cierra de inmediato.
+  - Probablemente abriste el archivo desde dentro del zip. Vuelve al
+    PASO B2 y usa "Extraer todo...".
+
+PROBLEMA: "No se encontro Python" aunque lo instale.
+  - Al instalarlo no marcaste "Add python.exe to PATH". Abre de nuevo
+    el instalador de Python, elige "Modify" > "Next" y marca "Add
+    Python to environment variables" > "Install". O desinstala Python
+    y vuelve a instalarlo marcando la casilla.
+  - Reinicia el computador y vuelve a intentar.
+
+PROBLEMA: Se abre la Microsoft Store al buscar Python.
+  - Cierra la Store e instala Python desde python.org (PASO B3).
+
+PROBLEMA: "Algo fallo en la instalacion".
+  - Revisa que tengas internet y vuelve a hacer doble clic.
+  - Si estas en el wifi de la universidad, prueba con otra red o con
+    los datos del celular (a veces bloquea descargas).
+  - Si se repite, saca una foto de la ventana y mandala al grupo.
+
+PROBLEMA: El antivirus bloquea o borra el archivo .bat.
+  - Es un archivo de texto con instrucciones; puedes abrirlo con el
+    Bloc de notas para ver lo que hace. Marcalo como permitido en el
+    antivirus.
+
+PROBLEMA: El navegador dice "No se puede acceder a este sitio".
+  - Revisa que la ventana negra siga abierta: si la cerraste, el
+    panel se apaga. Vuelve a abrirlo.
+  - Espera unos segundos y recarga la pagina (F5).
+  - Fijate que escribiste  localhost:8501  (sin www).
+
+PROBLEMA: El panel se abre en localhost:8502 (u otro numero) en vez
+          de 8501.
+  - Ya tenias otro panel abierto en otra ventana negra. Funciona
+    igual, pero conviene cerrar todas las ventanas negras y abrir uno
+    solo.
+
+PROBLEMA: El panel se ve en blanco o dice "Please wait...".
+  - La primera carga tarda unos segundos. Espera y recarga (F5).
+
+PROBLEMA: Aparecen textos en ingles como "RuntimeWarning" en la
+          ventana negra.
+  - Son avisos internos, no errores. Ignoralos.
+
+PROBLEMA: Quiero empezar de cero la instalacion.
+  - Cierra todo, borra la carpeta ".venv" dentro de "prueba_concepto"
+    (si no la ves, en el Explorador activa Vista > Mostrar > Elementos
+    ocultos) y vuelve a hacer doble clic en el .bat.
+
+PROBLEMA: Quiero volver a como venia el panel originalmente.
+  - Borra la carpeta "prueba_concepto" y vuelve a extraer el zip.
+
+
+=====================================================================
+PARTE G. QUE CONTIENE LA CARPETA
+=====================================================================
+
+  Abrir panel (Windows).bat   Abre el panel en Windows (instala la
+                              primera vez).
+  Abrir panel (Mac).command   Lo mismo en Mac.
+  GUIA PASO A PASO...txt      Esta guia.
+  README.md                   Descripcion tecnica (para quien programa).
+  app.py                      El panel (las paginas que se ven).
+  poc\                        El modelo: simulador, submodelos,
+                              pronostico, dotacion, validacion.
+  datos\poc.db                Base de datos SQLite con los dias
+                              simulados y los resultados ya calculados.
+  tests\                      38 pruebas automaticas del codigo.
+  requirements.txt            Lista de librerias que se instalan.
+  .venv\                      Aparece despues de la primera vez: son
+                              las librerias instaladas. No tocar.
+
+Lenguaje y herramientas: Python, SimPy (simulacion), SQLite (base de
+datos), pandas y NumPy (calculos), SciPy (estadistica), Streamlit y
+Plotly (panel y graficos), pytest (pruebas).
+
+Para quien sepa usar la consola, lo mismo a mano:
+     python -m venv .venv
+     .venv\Scripts\activate          (en Mac: source .venv/bin/activate)
+     pip install -r requirements.txt
+     streamlit run app.py

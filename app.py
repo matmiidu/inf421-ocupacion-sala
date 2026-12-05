@@ -1080,6 +1080,21 @@ def pagina_aprende():
     ])
     st.caption("Calibrado con 30 días y probado con 10 días que el modelo no vio.")
 
+    st.markdown("#### Error del pronóstico frente a no tener modelo")
+    em = db.leer("validacion_metricas")
+    em["Modelo"] = em["Modelo"].replace({"Referencia: hora de la cita": "Sin modelo: hora de la cita",
+                                         "Referencia: promedio de días anteriores": "Sin modelo: días anteriores"})
+    em["Pronóstico"] = em["Pronóstico"].replace({"Hora de llamado al puesto (min), a las 9:00": "Hora de llamado (min)",
+                                                 "Personas en la sala (personas), antes de abrir": "Personas en la sala",
+                                                 "Duración de cada toma (min)": "Duración de la toma (min)"})
+    em["Pronóstico"] = em["Pronóstico"].where(em["Pronóstico"].ne(em["Pronóstico"].shift()), "")
+    em = em.rename(columns={"N": "Casos"})[["Pronóstico", "Modelo", "Casos", "MAE", "RMSE", "MSE", "Sesgo"]]
+    tabla(em, decimales=2)
+    st.caption("Hora de llamado pronosticada a las 9:00; sala pronosticada antes de abrir, minuto a minuto. "
+               "MAE: error promedio. RMSE: raíz del error cuadrático medio (MSE); castiga más los errores grandes. "
+               "Sesgo: + se pasa, − se queda corto. Sin modelo: decirle a cada paciente la hora de su cita, o suponer "
+               "la sala igual al promedio de los días anteriores a esa hora.")
+
     c1, c2, c3 = st.columns(3)
     with c1.container(border=True):
         st.markdown("**1. Llegadas**")

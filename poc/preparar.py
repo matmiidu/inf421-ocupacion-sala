@@ -19,7 +19,7 @@ import pandas as pd
 
 from . import db, escenarios, rigor, verificacion
 from .mundo import generar_mundo
-from .validacion import calibracion, contrastar, por_submodelo, resumir
+from .validacion import calibracion, contra_referencia, contrastar, por_submodelo, resumir
 
 DIAS_PRUEBA = 10
 
@@ -39,6 +39,7 @@ def validar_modelo(semilla: int = 2026, replicas: int = 50) -> None:
     detalle = contrastar(entreno, prueba, replicas)
     _guardar({"validacion_detalle": detalle, "validacion_resumen": resumir(detalle),
               "validacion_submodelos": por_submodelo(entreno, prueba),
+              "validacion_metricas": contra_referencia(entreno, prueba, replicas),
               "calibracion": calibracion(entreno, prueba[:4])})
 
 

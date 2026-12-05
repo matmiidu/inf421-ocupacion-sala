@@ -374,3 +374,15 @@ def test_medir_compara_hora_anunciada_y_quien_sale(mundo):
     _, pac2, pers2 = rigor.medir(d, d.servicio, anun, 27.0)
     minuto = int(x["confirmacion"] + 3)
     assert pers2[minuto] == pytest.approx(pers[minuto] - 1 - d.acompanantes[d.registro.index.get_loc(x.name)], abs=1e-6)
+
+
+def test_metricas_de_error():
+    """MAE, MSE y RMSE con un caso calculable a mano: errores -2, 0 y 4."""
+    from poc.validacion import metricas_error
+    m = metricas_error([-2, 0, 4, np.nan])
+    assert m["N"] == 3
+    assert m["MAE"] == pytest.approx(2.0)
+    assert m["MSE"] == pytest.approx(20 / 3)
+    assert m["RMSE"] == pytest.approx(np.sqrt(20 / 3))
+    assert m["Sesgo"] == pytest.approx(2 / 3)
+    assert m["RMSE"] >= m["MAE"]

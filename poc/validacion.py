@@ -182,6 +182,76 @@ def por_submodelo(historia: list[DiaVirtual], prueba: list[DiaVirtual]) -> pd.Da
     return t.pivot_table(index=["Submodelo", "Medida"], columns="Modelo", values="Valor", sort=False).reset_index()
 
 
+# ------------------------------------------------------------------ MAE, MSE y RMSE frente a una referencia ingenua
+def metricas_error(errores) -> dict:
+    """Errores = pronosticado - real. MAE se lee en las unidades de la variable; MSE y su raíz (RMSE)
+    castigan más los errores grandes; el sesgo dice si el modelo tiende a pasarse (+) o a quedarse corto (-)."""
+    e = np.asarray(errores, float)
+    e = e[~np.isnan(e)]
+    return {"N": int(len(e)), "MAE": float(np.mean(np.abs(e))), "MSE": float(np.mean(e ** 2)),
+            "RMSE": float(np.sqrt(np.mean(e ** 2))), "Sesgo": float(np.mean(e))}
+
+
+def contra_referencia(historia: list[DiaVirtual], prueba: list[DiaVirtual], replicas: int = 50) -> pd.DataFrame:
+    """Error del modelo calibrado, del que solo tiene supuestos y de una referencia ingenua (lo que se sabría
+    sin modelo), en los días de prueba. Un modelo sirve si le gana a la referencia, no solo si su error es bajo."""
+    modelos = {"Solo supuestos": Modelo.solo_prior(), "Calibrado": entrenar(historia)}
+    filas = []
+
+    # 1) Hora de llamado al puesto, pronosticada a las 9:00 para quienes llaman entre 9:00 y 10:30.
+    #    Referencia: decirle a cada paciente la hora de su cita (a una urgencia, la hora en que llegó).
+    t0 = 60.0
+    err = {k: [] for k in [*modelos, "Referencia: hora de la cita"]}
+    for d in prueba:
+        est = estado_hasta(d.registro, t0)
+        r = d.registro.copy()
+        r["id"] = np.where(r["llegada"] <= t0, "v" + r["id_visita"].astype(int).astype(str),
+                           "a" + r["id_agenda"].fillna(-1).astype(int).astype(str))
+        r = r[["id", "llamado1", "id_agenda", "llegada"]].rename(columns={"id_agenda": "cita_real", "llegada": "llegada_real"})
+        citas = d.agenda.set_index("id_agenda")["hora_agendada"]
+        for nombre, mod in modelos.items():
+            pr = pronosticar(mod, d.agenda, d.servicio, 100, semilla=5, estado=est)
+            m = pr.por_paciente.merge(r, on="id")
+            m = m[(m["llamado1"] >= t0) & (m["llamado1"] < t0 + 90)]
+            err[nombre].append((m["llamado"] - m["llamado1"]).to_numpy(float))
+            if nombre == "Calibrado":
+                hora = m["cita_real"].map(citas).fillna(m["llegada_real"])
+                err["Referencia: hora de la cita"].append((hora - m["llamado1"]).to_numpy(float))
+    for k, v in err.items():
+        filas.append({"Pronóstico": "Hora de llamado al puesto (min), a las 9:00", "Modelo": k,
+                      **metricas_error(np.concatenate(v))})
+
+    # 2) Personas en la sala, pronosticadas antes de abrir, minuto a minuto.
+    #    Referencia: el promedio de los días anteriores a esa misma hora.
+    promedio = np.mean([d.personas[:JORNADA_MIN] for d in historia], axis=0)
+    err = {k: [] for k in [*modelos, "Referencia: promedio de días anteriores"]}
+    for d in prueba:
+        real = d.personas[:JORNADA_MIN]
+        for nombre, mod in modelos.items():
+            pr = pronosticar(mod, d.agenda, d.servicio, replicas, semilla=7)
+            err[nombre].append(pr.banda["p50"][:JORNADA_MIN] - real)
+        err["Referencia: promedio de días anteriores"].append(promedio - real)
+    for k, v in err.items():
+        filas.append({"Pronóstico": "Personas en la sala (personas), antes de abrir", "Modelo": k,
+                      **metricas_error(np.concatenate(v))})
+
+    # 3) Duración de cada toma en el puesto. Aquí la referencia es el propio supuesto inicial: el punto
+    #    medio de los 5 a 10 min declarados.
+    err = {k: [] for k in modelos}
+    for d in prueba:
+        r = d.registro
+        for etapa in (1, 2):
+            dur = (r[f"fin{etapa}"] - r[f"llamado{etapa}"]).to_numpy(float)
+            ok = ~np.isnan(dur)
+            for nombre, mod in modelos.items():
+                md = mod.despacho
+                pred = np.array([md.box[t][0] * md.velocidad.get(tm, 1.0) for t, tm in zip(r["tipo"], r[f"func{etapa}"])])
+                err[nombre].append(pred[ok] - dur[ok])
+    for k, v in err.items():
+        filas.append({"Pronóstico": "Duración de cada toma (min)", "Modelo": k, **metricas_error(np.concatenate(v))})
+    return pd.DataFrame(filas)
+
+
 # ------------------------------------------------------------------ calibración en el tiempo
 def calibracion(dias: list[DiaVirtual], prueba: list[DiaVirtual], tamanos=(0, 1, 2, 3, 5, 7, 10, 15, 20, 25, 30)) -> pd.DataFrame:
     """Cómo se acercan los parámetros a la verdad a medida que se acumulan días de registro."""
