@@ -919,8 +919,8 @@ def pagina_escenarios():
     res = leer_resumen()
     hip = res["hipotesis"]
     kpis([
-        ("Hipótesis de diagnóstico", "Respaldada" if hip["Hipótesis respaldada"] else "Rechazada",
-         "la sala se satura antes que los puestos", not hip["Hipótesis respaldada"]),
+        ("Dónde se forma la congestión", "En la sala" if hip["Hipótesis respaldada"] else "En los puestos",
+         "la sala se satura antes que los puestos" if hip["Hipótesis respaldada"] else "los puestos se saturan antes que la sala", False),
         ("Se satura la sala desde", f"{coma(hip['Tasa a la que se satura la sala'], 0)} /h", "agendados por hora en el peak", False),
         ("Se saturan los puestos desde", f"{coma(hip['Tasa a la que se saturan los puestos'], 0)} /h", "uso sobre 85 %", False),
         ("Estimación previa (Little)", "52 /h", "estimación con un acompañante", False),
@@ -1010,8 +1010,8 @@ def pagina_escenarios():
 # --------------------------------------------------------------------- 4. verificación y validación
 def pagina_verificacion():
     from poc.preparar import leer_resumen
-    st.markdown("<div class='encabezado'><div><div class='titulo'>Verificación y validación</div>"
-                "<div class='sub'>¿La herramienta calcula bien y se parece al servicio?</div></div></div>",
+    st.markdown("<div class='encabezado'><div><div class='titulo'>Verificación</div>"
+                "<div class='sub'>¿La herramienta calcula bien? El error del pronóstico está en El modelo que aprende</div></div></div>",
                 unsafe_allow_html=True)
     res = leer_resumen()
     erl, val = res["erlang"], res["validez"]
@@ -1024,7 +1024,7 @@ def pagina_verificacion():
         ("3. Erlang C (M/M/7)", f"{coma(erl['Espera en la fila, simulación (min)'], 2)} contra {coma(erl['Espera en la fila, Erlang C (min)'], 2)} min",
          f"dentro del intervalo de ±{coma(erl['IC 95 % (±min)'], 2)}", erl["Aprobada"]),
         ("4. Extremos y calidad de datos", f"{int(ext['Aprobada'].sum())} de {len(ext)} pruebas", "automatizadas con pytest", bool(ext["Aprobada"].all())),
-        ("5. Validez aparente", f"espera promedio {coma(val['Espera promedio (min)'], 1)} min",
+        ("5. Coincide con lo declarado", f"espera promedio {coma(val['Espera promedio (min)'], 1)} min",
          "declarado: 8 min; peak 8:00 a 10:00" + (" (sí)" if val["Peak entre 8:00 y 10:00"] else " (no)"),
          val["Reproduce los 8 minutos declarados"] and val["Peak entre 8:00 y 10:00"]),
     ]
@@ -1047,7 +1047,7 @@ def pagina_verificacion():
     st.markdown("#### 4. Condiciones extremas y calidad de datos")
     e2 = ext.copy(); e2["Aprobada"] = e2["Aprobada"].map({1: "Sí", 0: "No", True: "Sí", False: "No"})
     tabla(e2)
-    st.markdown("#### 5. Validez aparente")
+    st.markdown("#### 5. Coincide con lo declarado por el servicio")
     st.markdown(f"- Espera promedio del escenario base: **{coma(val['Espera promedio (min)'], 1)} min** (± {coma(val['IC 95 % (±min)'], 1)}); "
                 "el servicio declaró 8 minutos.\n"
                 f"- Franja con más llegadas: {val['Franja con más llegadas']} (declarado: peak de 8:00 a 10:00).\n"
@@ -1469,13 +1469,14 @@ def pagina_como():
                 unsafe_allow_html=True)
     st.markdown("#### Objetivos y dónde se ven")
     tabla(pd.DataFrame([
-        ("OE1", "Registro de eventos", "Tótem, ventanilla y puestos: un clic por evento, reglas de consistencia", "Simulación y Ventanilla (uso real)"),
-        ("OE2", "Simulador", "Hospital virtual con SimPy, escenario base calibrado a 8 minutos de espera", "Escenarios"),
-        ("OE3", "Indicadores por franja", "Mapa de calor, personas frente a 14 sillas, espera por etapa y P90", "Plan del día"),
-        ("OE4", "Escenarios y contraste de la hipótesis", "81 escenarios con 30 réplicas y sensibilidad", "Escenarios"),
-        ("OE5", "Verificación y validación", "Las cinco pruebas y el protocolo con datos reales", "Verificación"),
-        ("Además", "Submodelos que aprenden", "Llegadas, despacho y ocupación física, reentrenados con cada día", "El modelo que aprende"),
-    ], columns=["Objetivo", "Módulo", "Qué hace", "Dónde se ve"]))
+        ("OE1", "Llegadas", "Asistencia, anticipación y urgencias por franja, aprendidas de la agenda y el registro", "El modelo que aprende"),
+        ("OE2", "Despacho", "Duración en ventanilla y en el puesto según examen y funcionaria", "El modelo que aprende"),
+        ("OE3", "Ocupación física", "Pacientes y acompañantes en la sala frente a las 14 sillas", "El modelo que aprende y Simulación"),
+        ("OE4", "Pronóstico y su error", "Hora de llamado, sala y dotación; MAE y RMSE frente a no tener modelo", "Simulación, Plan del día y El modelo que aprende"),
+        ("OE5", "Efecto de usar la herramienta", "Mismos días sin y con la herramienta, imprevistos y estrés", "Pruebas de rigor y Escenarios"),
+        ("Base", "Registro de eventos", "Tótem, ventanilla y puestos: un clic por evento, sin datos del paciente", "Simulación y Ventanilla (uso real)"),
+        ("Base", "Verificación", "Que el programa calcula bien lo que dice calcular", "Verificación"),
+    ], columns=["Objetivo", "Parte", "Qué hace", "Dónde se ve"]))
     st.caption("Herramientas: Python, SimPy, SQLite, pandas, NumPy, Streamlit, Plotly, SciPy, pytest y Git.")
 
     st.markdown("#### Cómo se generan los pacientes virtuales")
