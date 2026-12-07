@@ -79,8 +79,26 @@ h1, h2, h3 {letter-spacing: -0.01em;}
 
 
 # --------------------------------------------------------------------- utilidades
+def desfase_semana() -> pd.Timedelta:
+    """Los días virtuales se muestran corridos a la semana en curso (el fin de semana, a la siguiente),
+    conservando el día de la semana: los de demostración caen de lunes a viernes de esta semana y el
+    historial, en las semanas anteriores. En la base siguen con su fecha original."""
+    hoy = pd.Timestamp(date.today())
+    lunes = hoy - pd.Timedelta(days=hoy.weekday()) if hoy.weekday() < 5 else hoy + pd.Timedelta(days=7 - hoy.weekday())
+    if not FUTUROS:
+        return pd.Timedelta(0)
+    base = pd.Timestamp(min(FUTUROS))
+    return lunes - (base - pd.Timedelta(days=base.weekday()))
+
+
+def fecha_mostrada(fecha: str) -> pd.Timestamp:
+    if vivo.es_real(fecha):
+        return pd.Timestamp(str(fecha).removeprefix(vivo.PREFIJO_REAL))
+    return pd.Timestamp(fecha) + desfase_semana()
+
+
 def nombre_dia(fecha: str) -> str:
-    f = pd.Timestamp(str(fecha).removeprefix(vivo.PREFIJO_REAL))
+    f = fecha_mostrada(fecha)
     return f"{DIAS_SEMANA[f.weekday()]} {f.day:02d}-{f.month:02d}-{f.year}"
 
 
@@ -218,7 +236,8 @@ def modelo_calibrado(n_historia: int, clave: tuple) -> Modelo:
 with st.sidebar:
     st.markdown("### Sala de toma de muestras")
     st.caption("Prueba de concepto del Módulo Integrador INF-421. Todos los pacientes son virtuales.")
-    fecha_vivo = st.selectbox("Día de la demostración", FUTUROS, format_func=nombre_dia, key="fecha")
+    dia_hoy = next((i for i, f in enumerate(FUTUROS) if fecha_mostrada(f).date() == date.today()), 0)
+    fecha_vivo = st.selectbox("Día de la demostración", FUTUROS, index=dia_hoy, format_func=nombre_dia, key="fecha")
     st.divider()
     st.markdown("**Metas de espera** (9 de cada 10 pacientes)")
     meta_v = st.slider("Hasta que lo llamen a ventanilla (min)", 3, 20, ESPERA_VENTANILLA_ACEPTABLE)

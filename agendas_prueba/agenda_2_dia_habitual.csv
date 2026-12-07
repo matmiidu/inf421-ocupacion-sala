@@ -1,0 +1,168 @@
+﻿hora,examen,edad,programa
+08:00,Sangre,Adulto (15-64),Lista de espera
+08:02,Curva de glucosa,Adulto (15-64),Lista de espera
+08:03,Sangre,Adulto mayor (65+),Lista de espera
+08:04,Sangre,Adulto (15-64),Trasplante
+08:06,Sangre,Adulto (15-64),Lista de espera
+08:07,Sangre,Adulto (15-64),Trasplante
+08:09,Sangre,Adulto mayor (65+),Oncología
+08:10,Sangre,Niño (0-14),Lista de espera
+08:12,Sangre en ayuno,Adulto (15-64),Lista de espera
+08:13,Sangre en ayuno,Adulto mayor (65+),Lista de espera
+08:15,Sangre,Adulto (15-64),Lista de espera
+08:16,Sangre en ayuno,Adulto mayor (65+),Trasplante
+08:18,Sangre,Niño (0-14),Lista de espera
+08:19,Sangre,Adulto mayor (65+),Lista de espera
+08:20,Sangre en ayuno,Adulto mayor (65+),Lista de espera
+08:22,Sangre,Adulto (15-64),Oncología
+08:23,Sangre en ayuno,Adulto mayor (65+),Lista de espera
+08:25,Sangre,Adulto mayor (65+),Lista de espera
+08:26,Sangre,Adulto mayor (65+),Lista de espera
+08:28,Sangre,Adulto (15-64),Trasplante
+08:29,Sangre,Adulto (15-64),Oncología
+08:31,Sangre en ayuno,Adulto (15-64),Lista de espera
+08:32,Sangre,Adulto (15-64),Trasplante
+08:34,Curva de glucosa,Adulto (15-64),Oncología
+08:35,Sangre en ayuno,Adulto mayor (65+),Lista de espera
+08:37,Curva de glucosa,Adulto mayor (65+),Oncología
+08:38,Sangre,Adulto mayor (65+),Oncología
+08:40,Sangre en ayuno,Adulto mayor (65+),Lista de espera
+08:41,Curva de glucosa,Adulto (15-64),Lista de espera
+08:42,Curva de glucosa,Adulto (15-64),Oncología
+08:44,Sangre,Adulto (15-64),Oncología
+08:45,Sangre,Adulto mayor (65+),Lista de espera
+08:47,Sangre,Adulto (15-64),Lista de espera
+08:48,Sangre,Niño (0-14),Lista de espera
+08:50,Sangre,Adulto (15-64),Lista de espera
+08:51,Sangre en ayuno,Adulto (15-64),Trasplante
+08:53,Sangre,Adulto (15-64),Lista de espera
+08:54,Curva de glucosa,Adulto mayor (65+),Oncología
+08:56,Sangre,Adulto (15-64),Lista de espera
+08:57,Sangre en ayuno,Niño (0-14),Lista de espera
+08:58,Sangre en ayuno,Niño (0-14),Oncología
+09:00,Sangre,Adulto (15-64),Lista de espera
+09:02,Sangre,Adulto (15-64),Oncología
+09:03,Sangre,Adulto mayor (65+),Trasplante
+09:05,Sangre,Adulto mayor (65+),Trasplante
+09:06,Sangre,Adulto (15-64),Lista de espera
+09:08,Sangre en ayuno,Niño (0-14),Oncología
+09:10,Sangre,Adulto (15-64),Lista de espera
+09:11,Sangre,Adulto mayor (65+),Lista de espera
+09:13,Sangre,Niño (0-14),Oncología
+09:15,Sangre,Adulto (15-64),Lista de espera
+09:16,Sangre,Adulto mayor (65+),Oncología
+09:18,Sangre,Adulto mayor (65+),Lista de espera
+09:20,Sangre,Adulto mayor (65+),Lista de espera
+09:21,Sangre,Adulto mayor (65+),Lista de espera
+09:23,Sangre,Adulto mayor (65+),Oncología
+09:24,Sangre,Adulto mayor (65+),Trasplante
+09:26,Sangre,Niño (0-14),Oncología
+09:28,Sangre,Adulto mayor (65+),Oncología
+09:29,Sangre,Adulto (15-64),Lista de espera
+09:31,Sangre,Niño (0-14),Oncología
+09:32,Sangre en ayuno,Adulto mayor (65+),Oncología
+09:34,Sangre en ayuno,Adulto (15-64),Lista de espera
+09:36,Sangre en ayuno,Adulto mayor (65+),Oncología
+09:37,Sangre,Adulto (15-64),Oncología
+09:39,Sangre en ayuno,Adulto mayor (65+),Oncología
+09:40,Sangre,Adulto mayor (65+),Trasplante
+09:42,Sangre,Niño (0-14),Lista de espera
+09:44,Sangre,Adulto (15-64),Lista de espera
+09:45,Sangre en ayuno,Adulto mayor (65+),Oncología
+09:47,Sangre,Adulto (15-64),Lista de espera
+09:49,Sangre en ayuno,Niño (0-14),Oncología
+09:50,Sangre,Niño (0-14),Oncología
+09:52,Sangre en ayuno,Niño (0-14),Oncología
+09:54,Sangre,Adulto mayor (65+),Lista de espera
+09:55,Sangre,Adulto (15-64),Oncología
+09:57,Sangre,Adulto mayor (65+),Lista de espera
+09:58,Sangre,Adulto (15-64),Lista de espera
+10:00,Sangre en ayuno,Adulto (15-64),Oncología
+10:02,Sangre en ayuno,Adulto (15-64),Oncología
+10:05,Sangre,Niño (0-14),Lista de espera
+10:07,Sangre en ayuno,Niño (0-14),Oncología
+10:09,Sangre en ayuno,Adulto (15-64),Oncología
+10:12,Sangre,Adulto mayor (65+),Oncología
+10:14,Sangre,Adulto (15-64),Oncología
+10:16,Sangre en ayuno,Adulto mayor (65+),Oncología
+10:18,Sangre en ayuno,Niño (0-14),Trasplante
+10:21,Sangre en ayuno,Adulto mayor (65+),Lista de espera
+10:23,Sangre en ayuno,Adulto (15-64),Lista de espera
+10:25,Sangre,Adulto (15-64),Oncología
+10:28,Sangre en ayuno,Adulto mayor (65+),Lista de espera
+10:30,Sangre,Adulto mayor (65+),Lista de espera
+10:32,Sangre,Adulto mayor (65+),Trasplante
+10:35,Sangre,Adulto (15-64),Lista de espera
+10:37,Sangre,Adulto (15-64),Trasplante
+10:39,Sangre,Adulto mayor (65+),Lista de espera
+10:42,Sangre,Adulto (15-64),Lista de espera
+10:44,Sangre,Adulto (15-64),Lista de espera
+10:46,Sangre,Adulto (15-64),Oncología
+10:48,Sangre,Adulto (15-64),Lista de espera
+10:51,Sangre,Niño (0-14),Lista de espera
+10:53,Sangre,Adulto mayor (65+),Lista de espera
+10:55,Sangre,Adulto (15-64),Lista de espera
+10:58,Sangre,Niño (0-14),Lista de espera
+11:00,Sangre,Adulto mayor (65+),Lista de espera
+11:03,Sangre,Adulto mayor (65+),Oncología
+11:06,Sangre,Adulto (15-64),Oncología
+11:10,Sangre,Niño (0-14),Oncología
+11:13,Sangre,Adulto (15-64),Lista de espera
+11:16,Sangre,Adulto mayor (65+),Lista de espera
+11:19,Sangre,Adulto (15-64),Lista de espera
+11:22,Sangre,Adulto (15-64),Trasplante
+11:25,Sangre,Adulto mayor (65+),Oncología
+11:28,Sangre,Adulto mayor (65+),Oncología
+11:32,Sangre,Adulto mayor (65+),Oncología
+11:35,Sangre,Adulto mayor (65+),Lista de espera
+11:38,Sangre,Adulto (15-64),Lista de espera
+11:41,Sangre,Niño (0-14),Oncología
+11:44,Sangre,Niño (0-14),Oncología
+11:47,Sangre,Adulto (15-64),Oncología
+11:50,Sangre,Adulto (15-64),Oncología
+11:54,Sangre,Adulto (15-64),Trasplante
+11:57,Sangre,Adulto (15-64),Lista de espera
+12:00,Sangre,Adulto mayor (65+),Oncología
+12:05,Sangre,Adulto mayor (65+),Lista de espera
+12:09,Sangre,Adulto mayor (65+),Oncología
+12:14,Sangre,Adulto (15-64),Oncología
+12:18,Sangre,Adulto mayor (65+),Oncología
+12:23,Sangre,Adulto (15-64),Oncología
+12:28,Sangre,Adulto mayor (65+),Oncología
+12:32,Sangre,Adulto mayor (65+),Lista de espera
+12:37,Sangre,Niño (0-14),Lista de espera
+12:42,Sangre,Adulto (15-64),Oncología
+12:46,Sangre,Adulto mayor (65+),Oncología
+12:51,Sangre,Adulto (15-64),Lista de espera
+12:55,Sangre,Adulto (15-64),Lista de espera
+13:00,Sangre,Adulto mayor (65+),Trasplante
+13:06,Sangre,Adulto mayor (65+),Oncología
+13:11,Sangre,Adulto mayor (65+),Trasplante
+13:16,Sangre,Niño (0-14),Oncología
+13:22,Sangre,Adulto (15-64),Oncología
+13:27,Sangre,Adulto (15-64),Oncología
+13:33,Sangre,Adulto (15-64),Lista de espera
+13:38,Sangre,Adulto (15-64),Lista de espera
+13:44,Sangre,Adulto mayor (65+),Lista de espera
+13:49,Sangre,Adulto (15-64),Oncología
+13:54,Sangre,Adulto mayor (65+),Trasplante
+14:00,Sangre,Adulto mayor (65+),Lista de espera
+14:06,Sangre,Adulto (15-64),Trasplante
+14:11,Sangre,Adulto (15-64),Lista de espera
+14:16,Sangre,Adulto mayor (65+),Oncología
+14:22,Sangre,Niño (0-14),Oncología
+14:27,Sangre,Adulto (15-64),Oncología
+14:33,Sangre,Adulto mayor (65+),Lista de espera
+14:38,Sangre,Adulto (15-64),Lista de espera
+14:44,Sangre,Adulto (15-64),Trasplante
+14:49,Sangre,Adulto mayor (65+),Oncología
+14:54,Sangre,Adulto (15-64),Oncología
+15:00,Sangre,Adulto (15-64),Oncología
+15:07,Sangre,Adulto (15-64),Lista de espera
+15:13,Sangre,Adulto (15-64),Trasplante
+15:20,Sangre,Adulto (15-64),Lista de espera
+15:27,Sangre,Adulto mayor (65+),Lista de espera
+15:33,Sangre,Adulto mayor (65+),Lista de espera
+15:40,Sangre,Adulto (15-64),Oncología
+15:47,Sangre,Adulto mayor (65+),Lista de espera
+15:53,Sangre,Adulto mayor (65+),Oncología
