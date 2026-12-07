@@ -74,13 +74,43 @@ def avisos(dot, pr, pr_plan, registro: pd.DataFrame, t: float, personas_ahora: f
         lleg = tab.loc[a:b, "Llegarán (aprox.)"].sum()
         con_hay = tab.loc[a:b, f"Espera {ev} con lo planificado (P90)"].max()
         con_nec = tab.loc[a:b, f"Espera {ev} con lo recomendado (P90)"].max()
+        limite = getattr(dot, "sala_max", None)
+        por_sala = (ev == "puesto" and limite is not None and con_hay <= meta + 0.5
+                    and "Sala P90 con lo planificado" in tab)
+        if por_sala:
+            # la espera ya cumple la meta: el refuerzo es para que la sala no pase el límite de colapso
+            sala_hay = tab.loc[a:b, "Sala P90 con lo planificado"].max()
+            sala_nec = tab.loc[a:b, "Sala P90 con lo recomendado"].max()
+            justo = abs(sala_hay - limite) < 1 or abs(sala_nec - limite) < 1
+
+            def gente(x: float) -> str:   # cerca del límite, un decimal para que no parezcan iguales
+                return f"{x:.1f}".replace(".", ",") if justo else f"{x:.0f}"
+            if sala_hay - sala_nec < 1:
+                # reforzar no cambia la sala: no se pide personal, se avisa del límite
+                tramo = f"entre las {a_hora(max(inicio(a), t))} y las {fin(b)}"
+                cuanto = (f"llegaría a unas {sala_hay:.0f} personas, justo en el límite de colapso" if justo else
+                          f"llegaría a {sala_hay:.0f} personas, sobre el límite de colapso ({limite:.0f})")
+                out.append(Aviso(
+                    "pronto", (f"La sala quedaría justo en el límite de colapso {tramo}" if justo else
+                               f"La sala pasaría el límite de colapso {tramo} aunque se abran más puestos"),
+                    f"En 1 de cada 10 días {cuanto}. La espera ya cumple la meta y abrir más puestos casi no lo cambia: "
+                    f"conviene pedir a los acompañantes que esperen fuera si pueden o correr algunas citas (Plan del día)."))
+                continue
+            despues = (f"con {n_nec}, se queda en {gente(sala_nec)} personas o menos." if sala_nec <= limite else
+                       f"con {n_nec}, baja a {gente(sala_nec)}.")
+            detalle = (f"Llegarán unas {lleg:.0f} personas en ese tramo. La espera ya cumple la meta, pero la sala se "
+                       f"llenaría demasiado: con {n_hay}, en 1 de cada 10 días llegaría a {gente(sala_hay)} personas, "
+                       f"sobre el límite de colapso ({gente(limite)}); {despues}")
+        else:
+            detalle = (f"Llegarán unas {lleg:.0f} personas en ese tramo. Con {n_hay}, uno de cada 10 pacientes esperaría "
+                       f"más de {minutos(con_hay)} hasta que {que}; con {n_nec}, menos de {minutos(con_nec)} "
+                       f"(la meta es {minutos(meta)}).")
         out.append(Aviso(
             "ahora" if ya else "pronto",
             f"{'Hace' if ya else 'Hará'} falta {falta} {_plural(falta, uno, varios)} más en {donde} {cuando} "
-            f"y hasta las {fin(b)} ({n_nec} en total)",
-            f"Llegarán unas {lleg:.0f} personas en ese tramo. Con {n_hay}, uno de cada 10 pacientes esperaría más de "
-            f"{minutos(con_hay)} hasta que {que}; con {n_nec}, menos de {minutos(con_nec)} (la meta es {minutos(meta)}).",
-            True))
+            f"y hasta las {fin(b)} ({n_nec} en total)"
+            + (" para que la sala no colapse" if por_sala else ""),
+            detalle, True))
 
     # 3. sobra gente por al menos una hora: capacidad ociosa
     for necesita, hay, donde, uno, varios in [("Puestos necesarios", "Puestos planificados", "los puestos", "funcionaria", "funcionarias"),
@@ -136,7 +166,7 @@ def avisos(dot, pr, pr_plan, registro: pd.DataFrame, t: float, personas_ahora: f
             out.append(Aviso(
                 "ahora", f"{n} {_plural(n, 'paciente', 'pacientes')} de Oncología o Trasplante "
                          f"{_plural(n, 'espera', 'esperan')} con la sala llena",
-                f"Números {nums}. Son pacientes inmunodeprimidos: conviene llamarlos primero o que esperen en un lugar aparte."))
+                f"Números {nums}. Son pacientes inmunodeprimidos: conviene que esperen en un lugar aparte (llamarlos primero alarga la espera del resto)."))
         # a quien llegó antes de su hora se le cuenta la espera desde su hora
         desde = esperan["llegada"]
         if "hora_agendada" in esperan:

@@ -78,6 +78,12 @@ class Servicio:
     # ejemplo al seguir una recomendación del panel. Si es None se usa la regla mañana/tarde.
     plan_puestos: tuple | None = None
     plan_ventanillas: tuple | None = None
+    # Si el personal sigue los avisos de pacientes que no deberían seguir esperando (pruebas de las
+    # correcciones del informe): llama primero a los inmunodeprimidos cuando la sala está llena y a
+    # quien viene en ayuno cuando lleva más de limite_ayuno minutos desde su hora.
+    prioriza_avisos: bool = False
+    limite_ayuno: float = 25.0
+    solo_ayuno: bool = False         # True: los inmunodeprimidos no pasan primero
 
     def puestos_por_franja(self) -> list[int]:
         if self.plan_puestos is not None:

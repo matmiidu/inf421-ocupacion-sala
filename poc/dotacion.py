@@ -37,6 +37,7 @@ class Dotacion:
     puestos: list[int]            # plan recomendado (17 valores)
     ventanillas: list[int]
     desde: int                    # primera franja evaluada
+    sala_max: float | None = None  # límite de personas en la sala que se pidió cumplir (umbral de colapso)
 
 
 def _p90(x: np.ndarray) -> float:
@@ -148,7 +149,7 @@ def dotacion_necesaria(modelo: Modelo, agenda: pd.DataFrame, servicio: Servicio,
     filas = []
     for k in range(k0, k1):
         con_actual = correr(k, actual_p, actual_v)
-        ev, ep, lleg, _ = correr(k, puestos, ventanillas)
+        ev, ep, lleg, sala_rec = correr(k, puestos, ventanillas)
         filas.append({
             "k": k, "Franja": etiqueta_franja(k), "Llegarán (aprox.)": lleg,
             "Recepción planificada": actual_v[k], "Recepción necesaria": ventanillas[k],
@@ -158,5 +159,8 @@ def dotacion_necesaria(modelo: Modelo, agenda: pd.DataFrame, servicio: Servicio,
             "Espera ventanilla con lo recomendado (P90)": ev,
             "Espera puesto con lo recomendado (P90)": ep,
             "Alcanza la meta": ev <= espera_ventanilla + 0.5 and ep <= espera_puesto + 0.5,
+            # personas en el momento más lleno de la franja que no se superan en 9 de cada 10 réplicas
+            "Sala P90 con lo planificado": con_actual[3] if sala_max is not None else np.nan,
+            "Sala P90 con lo recomendado": sala_rec if sala_max is not None else np.nan,
         })
-    return Dotacion(pd.DataFrame(filas), puestos, ventanillas, k0)
+    return Dotacion(pd.DataFrame(filas), puestos, ventanillas, k0, sala_max)

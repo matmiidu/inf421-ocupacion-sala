@@ -64,6 +64,11 @@ def crear(ruta: Path = RUTA, semilla: int = 2026) -> None:
 def asegurar(ruta: Path = RUTA) -> None:
     if not ruta.exists():
         crear(ruta)
+    with closing(conectar(ruta)) as con:
+        # excluido = 1: la jefatura decidió que el día no cuente para lo que aprende el modelo
+        if "excluido" not in [c[1] for c in con.execute("PRAGMA table_info(dias)")]:
+            con.execute("ALTER TABLE dias ADD COLUMN excluido INTEGER DEFAULT 0")
+            con.commit()
 
 
 def leer(tabla: str, fecha: str | None = None, ruta: Path = RUTA) -> pd.DataFrame:
@@ -120,7 +125,7 @@ def datos_entrenamiento(n_historia: int | None = None, ruta: Path = RUTA) -> dic
     los días de la demostración y los días reales (pestaña Ventanilla) que se hayan cerrado se
     suman siempre.
     """
-    dias = leer("dias", ruta=ruta).query("cerrado == 1")
+    dias = dias_que_cuentan(ruta)
     hist = dias[dias["conjunto"] == "historia"]["fecha"].sort_values()
     if n_historia is not None:
         hist = hist.iloc[:n_historia]
@@ -131,6 +136,28 @@ def datos_entrenamiento(n_historia: int | None = None, ruta: Path = RUTA) -> dic
         out[t] = df[df["fecha"].isin(usar)].reset_index(drop=True)
     out["registro"]["urgencia"] = out["registro"]["urgencia"].astype(bool)
     return out
+
+
+def dias_que_cuentan(ruta: Path = RUTA) -> pd.DataFrame:
+    """Días cerrados que la jefatura no sacó del aprendizaje en el historial."""
+    dias = leer("dias", ruta=ruta)
+    excluido = dias["excluido"].fillna(0) if "excluido" in dias else 0
+    return dias[(dias["cerrado"] == 1) & (excluido == 0)]
+
+
+def marcar_excluido(fecha: str, excluido: bool, ruta: Path = RUTA) -> None:
+    ejecutar("UPDATE dias SET excluido = ? WHERE fecha = ?", (int(excluido), fecha), ruta)
+
+
+def historial(ruta: Path = RUTA) -> pd.DataFrame:
+    """Un renglón por día: citas cargadas, pacientes registrados y si cuenta para el modelo."""
+    with closing(conectar(ruta)) as con:
+        return pd.read_sql("""
+            SELECT d.fecha, d.conjunto, d.cerrado, COALESCE(d.excluido, 0) AS excluido,
+                   (SELECT COUNT(*) FROM agenda a WHERE a.fecha = d.fecha) AS citas,
+                   (SELECT COUNT(*) FROM registro r WHERE r.fecha = d.fecha) AS pacientes,
+                   (SELECT COUNT(*) FROM registro r WHERE r.fecha = d.fecha AND r.urgencia = 1) AS urgencias
+            FROM dias d ORDER BY d.fecha DESC""", con)
 
 
 def borrar_dia_vivo(fecha: str, ruta: Path = RUTA) -> None:

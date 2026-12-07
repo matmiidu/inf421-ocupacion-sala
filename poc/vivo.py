@@ -623,15 +623,19 @@ def sacar_numero_real(fecha: str, t: float, urgencia: bool) -> tuple[int, str]:
     return idv, f"Número {num} ({'urgencia' if urgencia else 'con hora'})"
 
 
-def cerrar_dia_real(fecha: str) -> None:
+def cerrar_dia_real(fecha: str) -> bool:
     """Termina el día real y lo deja para que el modelo aprenda de él. Las visitas sin terminar
-    no se usan: un registro a medias haría creer que la toma fue más corta."""
+    no se usan: un registro a medias haría creer que la toma fue más corta. Un día sin ninguna
+    atención terminada no se cierra: el modelo creería que no vino ninguno de los citados."""
     r = registro(fecha)
     curva = r["tipo"] == "Curva de glucosa"
     abiertas = np.where(curva, r["fin2"].isna(), r["fin1"].isna())
+    if not (~abiertas).any():
+        return False
     if abiertas.any():
         _guardar(fecha, r[~abiertas])
     db.ejecutar("UPDATE dias SET cerrado = 1 WHERE fecha = ?", (fecha,))
+    return True
 
 
 def borrar_dia_real(fecha: str) -> None:

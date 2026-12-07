@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import dataclasses
 import html
+import io
 from datetime import date, datetime
 from datetime import time as dtime
 
@@ -203,8 +204,7 @@ FUTUROS = db.leer("dias").query("conjunto == 'futuro'")["fecha"].tolist()
 
 
 def clave_datos() -> tuple:
-    dias = db.leer("dias")
-    return tuple(dias.loc[dias["cerrado"] == 1, "fecha"]), len(db.leer("marcas"))
+    return tuple(db.dias_que_cuentan()["fecha"]), len(db.leer("marcas"))
 
 
 @st.cache_resource(show_spinner="Calibrando el modelo con el registro...")
@@ -348,10 +348,15 @@ def controles_simulacion(fecha, t, cerrado):
 
 def controles_real(fecha, cerrado):
     b = st.columns(2)
-    if b[0].button("Cerrar el día", disabled=cerrado, width="stretch",
-                   help="Termina el día y lo suma a lo que aprende el modelo"):
-        vivo.cerrar_dia_real(fecha); st.cache_resource.clear(); st.cache_data.clear()
-        avisar("Día cerrado: el modelo lo usará para aprender"); st.rerun()
+    vacio = not len(db.leer("registro", fecha))
+    if b[0].button("Cerrar el día", disabled=cerrado or vacio, width="stretch",
+                   help="No hay pacientes registrados hoy: un día vacío haría creer al modelo que no vino nadie"
+                   if vacio and not cerrado else "Termina el día y lo suma a lo que aprende el modelo"):
+        if vivo.cerrar_dia_real(fecha):
+            st.cache_resource.clear(); st.cache_data.clear()
+            avisar("Día cerrado: el modelo lo usará para aprender"); st.rerun()
+        else:
+            st.error("No se cerró: ningún paciente terminó su atención hoy, y el modelo creería que no vino nadie.")
     with b[1].popover("Borrar lo de hoy", width="stretch"):
         st.caption("Borra todo lo registrado hoy.")
         if st.button("Sí, borrar", type="primary"):
@@ -383,21 +388,48 @@ def ajustes_real(fecha, servicio, agenda):
             vivo.guardar_turno(fecha, pm, pt, nv, funcs); st.cache_data.clear()
             avisar("Turno guardado"); st.rerun()
         st.divider()
-        st.markdown(f"**Agenda del día** (opcional) · {len(agenda)} citas cargadas")
-        st.caption("Planilla CSV con las columnas hora, examen, edad y programa.")
-        ejemplo = pd.DataFrame({"hora": ["08:00", "08:05", "08:10"],
-                                "examen": ["Sangre en ayuno", "Sangre", "Curva de glucosa"],
-                                "edad": ["Adulto mayor (65+)", "Adulto (15-64)", "Niño (0-14)"],
-                                "programa": ["Oncología", "Lista de espera", "Trasplante"]})
-        st.download_button("Descargar planilla de ejemplo", ejemplo.to_csv(index=False).encode("utf-8-sig"),
-                           "agenda_ejemplo.csv", "text/csv")
-        archivo = st.file_uploader("Cargar agenda", type="csv", label_visibility="collapsed")
-        if archivo is not None and st.button("Cargar esta agenda", type="primary"):
-            n, problemas = vivo.cargar_agenda(fecha, pd.read_csv(archivo))
-            for p_ in problemas[:5]:
-                st.error(p_)
-            if n:
-                st.cache_data.clear(); avisar(f"Agenda cargada: {n} citas"); st.rerun()
+        cargar_agenda_ui(fecha, agenda, "real")
+
+
+def leer_planilla(archivo) -> pd.DataFrame:
+    """CSV separado por coma o por punto y coma (Excel en español lo guarda así), en UTF-8 o en la
+    codificación de Windows que usa Excel al guardar como CSV."""
+    datos = archivo.getvalue()
+    for codificacion in ("utf-8-sig", "cp1252"):
+        try:
+            return pd.read_csv(io.BytesIO(datos), sep=None, engine="python", encoding=codificacion)
+        except UnicodeDecodeError:
+            continue
+    raise ValueError("codificación desconocida")
+
+
+def cargar_agenda_ui(fecha: str, agenda: pd.DataFrame, clave: str) -> None:
+    """Subir la agenda del día. Al cargarla se borra lo calculado y el panel recalcula todo con ella."""
+    st.markdown(f"**Agenda del día** · {len(agenda)} citas cargadas")
+    st.caption("Planilla CSV con las columnas hora, examen, edad y programa, separada por coma o por punto y coma. "
+               "Si ya hay una agenda para este día, la nueva la reemplaza.")
+    ejemplo = pd.DataFrame({"hora": ["08:00", "08:05", "08:10"],
+                            "examen": ["Sangre en ayuno", "Sangre", "Curva de glucosa"],
+                            "edad": ["Adulto mayor (65+)", "Adulto (15-64)", "Niño (0-14)"],
+                            "programa": ["Oncología", "Lista de espera", "Trasplante"]})
+    st.download_button("Descargar planilla de ejemplo", ejemplo.to_csv(index=False).encode("utf-8-sig"),
+                       "agenda_ejemplo.csv", "text/csv", key=f"ejemplo_{clave}")
+    archivo = st.file_uploader("Cargar agenda", type="csv", label_visibility="collapsed", key=f"archivo_{clave}")
+    if archivo is not None and st.button("Cargar esta agenda", type="primary", key=f"cargar_{clave}"):
+        try:
+            planilla = leer_planilla(archivo)
+        except Exception:
+            st.error("No se pudo leer el archivo. Revisa que sea una planilla CSV.")
+            return
+        n, problemas = vivo.cargar_agenda(fecha, planilla)
+        for p_ in problemas[:5]:
+            st.error(p_)
+        if len(problemas) > 5:
+            st.error(f"Y {len(problemas) - 5} filas más con problemas.")
+        if n:
+            st.cache_data.clear()
+            avisar(f"Agenda cargada: {n} citas" + (f"; {len(problemas)} filas no se cargaron" if problemas else ""))
+            st.rerun()
 
 
 def pagina_sala(real: bool):
@@ -426,7 +458,9 @@ def pagina_sala(real: bool):
     if real:
         ajustes_real(fecha, servicio, agenda)
     if cerrado:
-        st.info("Este día está cerrado y ya forma parte de lo que aprendió el modelo. "
+        excluido = bool(db.leer("dias", fecha)["excluido"].fillna(0).iloc[0])
+        st.info(("Este día está cerrado, pero no cuenta para el modelo (se sacó en el Historial de días). " if excluido
+                 else "Este día está cerrado y ya forma parte de lo que aprendió el modelo. ")
                 + ("Para practicar de nuevo, usa \"Borrar lo de hoy\"." if real else
                    "Usa Reiniciar para repetir la demostración."))
         return
@@ -784,7 +818,8 @@ def hora_cita(df):
 
 # --------------------------------------------------------------------- 2. plan del día
 @st.cache_data(show_spinner="Simulando el día con la agenda y el turno...", max_entries=20)
-def plan_del_dia(fecha: str, servicio: Servicio, n_historia: int, mv: int, mp: int, _clave: tuple):
+def plan_del_dia(fecha: str, servicio: Servicio, n_historia: int, mv: int, mp: int, _clave: tuple,
+                 firma_agenda: tuple = ()):
     mod = modelo_calibrado(n_historia, _clave)
     agenda = db.leer("agenda", fecha)
     pr = pronosticar(mod, agenda, servicio, 60, semilla=11)
@@ -809,18 +844,40 @@ def patron_historico(n_historia: int, _clave: tuple) -> pd.DataFrame:
 
 
 def pagina_plan():
+    mostrar_aviso_pendiente()
     st.markdown("<div class='encabezado'><div><div class='titulo'>Plan del día</div>"
                 "<div class='sub'>Para la jefatura, antes de abrir: con la agenda y el turno</div></div></div>",
                 unsafe_allow_html=True)
     c = st.columns([2, 1, 1, 1])
-    fecha = c[0].selectbox("Día", FUTUROS, format_func=nombre_dia, key="fecha_plan")
+    hoy = vivo.clave_real(date.today())
+    fecha = c[0].selectbox("Día", FUTUROS + [hoy], key="fecha_plan",
+                           format_func=lambda f: f"Hoy, uso real ({nombre_dia(f)})" if f == hoy
+                           else f"{nombre_dia(f)} (demostración)")
+    es_hoy = fecha == hoy
+    if es_hoy:
+        vivo.asegurar_dia_real(fecha)
     base = db.servicio(fecha)
     pm = c[1].number_input("Puestos hasta las 10:00", 1, 7, base.puestos_manana)
     pt = c[2].number_input("Puestos desde las 10:00", 1, 7, base.puestos_tarde)
     nv = c[3].number_input("Personas en recepción", 1, 3, base.n_ventanillas)
     servicio = Servicio(puestos_manana=int(pm), puestos_tarde=int(pt), n_ventanillas=int(nv), funcionarias=base.funcionarias)
     agenda = db.leer("agenda", fecha)
-    pr, dot, pr2 = plan_del_dia(fecha, servicio, n_hist, meta_v, meta_p, clave_datos())
+    if es_hoy:
+        with st.expander("Agenda y turno de hoy", expanded=not len(agenda)):
+            cargar_agenda_ui(fecha, agenda, "plan")
+            st.divider()
+            st.caption("El turno de arriba se usa para este plan. Guárdalo para que la ventanilla de uso real use el mismo.")
+            if st.button("Guardar este turno para hoy"):
+                vivo.guardar_turno(fecha, pm, pt, nv, list(base.funcionarias)); st.cache_data.clear()
+                avisar("Turno guardado"); st.rerun()
+        if not len(agenda):
+            st.info("Sube la agenda de hoy para calcular el plan de la jornada.")
+            return
+    else:
+        st.caption("Agenda de un día de demostración del hospital virtual. Para planificar con citas reales, elige "
+                   "\"Hoy, uso real\" y sube la agenda.")
+    firma = (len(agenda), int(pd.util.hash_pandas_object(agenda, index=False).sum()))
+    pr, dot, pr2 = plan_del_dia(fecha, servicio, n_hist, meta_v, meta_p, clave_datos(), firma)
     t = pr.tabla
     tb = dot.tabla
     extra = int((tb["Puestos necesarios"] - tb["Puestos planificados"]).clip(lower=0).max())
@@ -861,7 +918,7 @@ def pagina_plan():
     mostrar(mapa_calor(vt))
     st.caption("Sala: el momento más lleno de cada franja sobre las 14 sillas. Sobre 100 %, falta espacio.")
     real = None
-    if st.checkbox("Mostrar lo que pasó en el hospital virtual con el turno original (solo demostración)"):
+    if not es_hoy and st.checkbox("Mostrar lo que pasó en el hospital virtual con el turno original (solo demostración)"):
         real = db.leer("verdad_personas", fecha).sort_values("minuto")["personas"].to_numpy()
     mostrar(grafico_sala(pr, pr.umbral, real=real))
     st.markdown("**Dónde se forma la espera**")
@@ -1505,12 +1562,67 @@ def pagina_como():
         tabla(pd.DataFrame(FICHA, columns=["Parámetro", "Valor inicial", "Origen", "Cómo se aprende"]))
 
 
+def pagina_historial():
+    mostrar_aviso_pendiente()
+    st.markdown("<div class='encabezado'><div><div class='titulo'>Historial de días</div>"
+                "<div class='sub'>Lo que se subió y registró cada día, y si cuenta para lo que aprende el modelo</div>"
+                "</div></div>", unsafe_allow_html=True)
+    h = db.historial()
+    demo = st.toggle("Mostrar también los días del hospital virtual (demostración)", value=False)
+    if not demo:
+        h = h[h["conjunto"] == "real"]
+    if not len(h):
+        st.info("Todavía no hay días de uso real. Aparecen aquí al usar la Ventanilla o al subir la agenda de hoy.")
+        return
+    estado = np.where(h["cerrado"] == 0, "Abierto", np.where(h["excluido"] == 1, "Cerrado, no cuenta", "Cerrado, cuenta"))
+    vista = pd.DataFrame({"Día": h["fecha"].map(nombre_dia),
+                          "Tipo": h["conjunto"].map({"real": "Uso real", "historia": "Demostración (historia)",
+                                                     "futuro": "Demostración"}),
+                          "Citas subidas": h["citas"], "Pacientes registrados": h["pacientes"],
+                          "Urgencias": h["urgencias"], "Estado": estado})
+    tabla(vista, height=min(420, 38 + 35 * len(vista)))
+    st.caption("El modelo aprende solo de los días cerrados que cuentan. Un día abierto todavía no se usa.")
+
+    st.markdown("#### Ver un día")
+    fecha = st.selectbox("Día", h["fecha"].tolist(), format_func=nombre_dia, key="fecha_historial",
+                         label_visibility="collapsed")
+    d = h[h["fecha"] == fecha].iloc[0]
+    if d["cerrado"]:
+        cuenta = st.toggle("Contar este día para el modelo", value=not d["excluido"], key=f"cuenta_{fecha}",
+                           help="Apágalo si el día quedó mal registrado o fue una prueba: el modelo deja de aprender de él.")
+        if cuenta == bool(d["excluido"]):
+            db.marcar_excluido(fecha, not cuenta); st.cache_resource.clear(); st.cache_data.clear()
+            avisar("El día vuelve a contar para el modelo" if cuenta else "El día ya no cuenta para el modelo")
+            st.rerun()
+    else:
+        st.caption("Este día está abierto: el modelo lo usará cuando se cierre.")
+    if d["cerrado"] and d["pacientes"] == 0 and not d["excluido"]:
+        st.warning("Este día está cerrado sin pacientes registrados: el modelo cree que no vino ninguno de los citados. "
+                   "Conviene apagar \"Contar este día para el modelo\".")
+
+    agenda = db.leer("agenda", fecha)
+    st.markdown(f"**Agenda subida** · {len(agenda)} citas")
+    if len(agenda):
+        tabla(pd.DataFrame({"Hora": agenda["hora_agendada"].map(hora), "Examen": agenda["tipo"],
+                            "Edad": agenda["grupo"], "Programa": agenda["programa"]}).sort_values("Hora"), height=280)
+    reg = db.leer("registro", fecha)
+    st.markdown(f"**Pacientes registrados** · {len(reg)}")
+    if len(reg):
+        reg = reg.sort_values("llegada")
+        tabla(pd.DataFrame({"Llegó": reg["llegada"].map(hora),
+                            "Cita": reg["hora_agendada"].map(hora) if "hora_agendada" in reg else "",
+                            "Examen": reg["tipo"], "Edad": reg["grupo"],
+                            "Urgencia": np.where(reg["urgencia"].astype(bool), "Sí", ""),
+                            "Pasó al puesto": reg["llamado1"].map(hora), "Terminó": reg["fin1"].map(hora)}), height=280)
+
+
 # El menú va de lo que hace la herramienta a en qué se basa, cómo falla y la validación.
 pg = st.navigation({
     "La herramienta": [
         st.Page(pagina_simulacion, title="Simulación", url_path="simulacion", default=True),
         st.Page(pagina_real, title="Ventanilla (uso real)", url_path="ventanilla"),
         st.Page(pagina_plan, title="Plan del día", url_path="plan"),
+        st.Page(pagina_historial, title="Historial de días", url_path="historial"),
     ],
     "¿En qué se basa?": [
         st.Page(pagina_aprende, title="El modelo que aprende", url_path="aprende"),

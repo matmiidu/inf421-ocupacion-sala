@@ -28,7 +28,7 @@ from dataclasses import dataclass
 import numpy as np
 import simpy
 
-from .config import DURACION_FRANJA, ESPERA_CURVA_MIN, HORIZONTE_MIN, N_FRANJAS
+from .config import DURACION_FRANJA, ESPERA_CURVA_MIN, HORIZONTE_MIN, N_FRANJAS, SILLAS
 
 
 @dataclass
@@ -50,6 +50,9 @@ class Pacientes:
     sin_factor: np.ndarray | None = None   # True: su duración ya es la definitiva
     puesto_ini: np.ndarray | None = None   # puesto que ocupa en t0 (etapas 3 y 4)
     hora_cita: np.ndarray | None = None    # hora de la cita (NaN: urgencia o sin cita conocida)
+    # Solo en el hospital virtual, cuando el personal sigue los avisos (ver Servicio.prioriza_avisos):
+    prioritario: np.ndarray | None = None  # bool: se le llama primero si la sala está llena al confirmar
+    limite_espera: np.ndarray | None = None  # minuto desde el que se le llama primero (NaN: no aplica)
 
     def __len__(self) -> int:
         return len(self.llegada)
@@ -108,6 +111,9 @@ def simular(p: Pacientes, puestos_por_franja: list[int], n_ventanillas: int | li
     orden = entrada if p.orden is None else p.orden
     puesto_ini = np.full(n, np.nan) if p.puesto_ini is None else p.puesto_ini
     cita = np.full(n, np.nan) if p.hora_cita is None else np.asarray(p.hora_cita, float)
+    prioritario = np.zeros(n, bool) if p.prioritario is None else np.asarray(p.prioritario, bool)
+    limite = np.full(n, np.nan) if p.limite_espera is None else np.asarray(p.limite_espera, float)
+    sala = {"personas": 0.0}   # personas en la sala el último minuto (lo ve el personal)
 
     def turno(i: int, ahora: float) -> float:
         """Lugar en la fila de los puestos: la hora de su cita, o ahora si ya pasó (o no tiene)."""
@@ -127,7 +133,29 @@ def simular(p: Pacientes, puestos_por_franja: list[int], n_ventanillas: int | li
     seq = itertools.count()
     fila = simpy.PriorityStore(env)       # esperando el puesto
     fila_v = simpy.PriorityStore(env)     # esperando la ventanilla
-    cuenta = {"en_puesto": 0, "entre_tomas": 0, "en_ventanilla": 0}
+    cuenta = {"en_puesto": 0, "entre_tomas": 0, "en_ventanilla": 0, "copias": 0}
+
+    def prio_normal(i: int) -> int:
+        if p.urgencia[i]:
+            return 0
+        if prioritario[i] and sala["personas"] >= SILLAS - 1:
+            return 1
+        if not np.isnan(limite[i]) and env.now >= limite[i]:
+            return 1
+        return 2
+
+    def vencer(i: int):
+        """Pasado su límite, si aún no lo llaman, el personal lo pone primero (copia en la fila)."""
+        yield env.timeout(limite[i] - env.now)
+        if np.isnan(ll1[i]):
+            cuenta["copias"] += 1
+            a_la_fila(i, 1, env.now, 1)
+
+    def confirmado(i: int):
+        prio = prio_normal(i)
+        a_la_fila(i, prio, turno(i, env.now), 1)
+        if prio == 2 and not np.isnan(limite[i]):
+            env.process(vencer(i))
 
     def a_la_fila(i: int, prio: int, orden_i: float, etapa: int):
         fila.put(simpy.PriorityItem((prio, orden_i, next(seq)), (i, etapa)))
@@ -156,7 +184,7 @@ def simular(p: Pacientes, puestos_por_franja: list[int], n_ventanillas: int | li
             a_la_fila(i, 1, float(orden[i]), 2)
         elif not hay_ventanilla:
             llv[i] = conf[i] = env.now
-            a_la_fila(i, prio, turno(i, env.now), 1)
+            confirmado(i)
         else:
             # quien ya estaba en ventanilla en t0 termina primero
             clave = (-1 if e == 5 else prio, float(orden[i]), next(seq))
@@ -189,7 +217,7 @@ def simular(p: Pacientes, puestos_por_franja: list[int], n_ventanillas: int | li
             yield env.timeout(float(p.ventanilla[i]))
             cuenta["en_ventanilla"] -= 1
             conf[i] = env.now
-            a_la_fila(i, 0 if p.urgencia[i] else 2, turno(i, env.now), 1)
+            confirmado(i)
 
     def atender(k: int, i: int, etapa: int):
         if etapa == 1:
@@ -231,6 +259,9 @@ def simular(p: Pacientes, puestos_por_franja: list[int], n_ventanillas: int | li
                     continue
                 item = pedido.value
             i, etapa = item.item
+            if etapa == 1 and not np.isnan(ll1[i]):   # la otra copia de alguien ya llamado
+                cuenta["copias"] -= 1
+                continue
             yield from atender(k, i, etapa)
 
     # quién ocupa cada puesto al inicio (pronóstico durante el día)
@@ -269,14 +300,16 @@ def simular(p: Pacientes, puestos_por_franja: list[int], n_ventanillas: int | li
                 fv = len(fila_v.items)
                 estado["fila_ventanilla"][minuto] = fv
                 estado["en_ventanilla"][minuto] = cuenta["en_ventanilla"]
-                estado["esperando_puesto"][minuto] = len(fila.items)
+                en_fila = len(fila.items) - cuenta["copias"]
+                estado["esperando_puesto"][minuto] = en_fila
                 estado["entre_tomas"][minuto] = cuenta["entre_tomas"]
                 estado["en_puesto"][minuto] = cuenta["en_puesto"]
                 # acompañantes de quien llegó y todavía no se va
                 salida = np.where(p.curva, f2, f1)
                 dentro = (llegada <= minuto) & ~(salida <= minuto)
-                esperan = fv + cuenta["en_ventanilla"] + len(fila.items) + cuenta["entre_tomas"]
+                esperan = fv + cuenta["en_ventanilla"] + en_fila + cuenta["entre_tomas"]
                 estado["personas"][minuto] = esperan + acomp[dentro].sum()
+                sala["personas"] = estado["personas"][minuto]
 
         env.process(observador())
     env.run()

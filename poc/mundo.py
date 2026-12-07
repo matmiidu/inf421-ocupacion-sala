@@ -25,7 +25,7 @@ import numpy as np
 import pandas as pd
 
 from .config import (GRUPOS, HORA_LIMITE_TIPO, NIVELES, PROGRAMAS, SILLAS, TIPOS, ULTIMA_HORA_AGENDA, Mundo,
-                     Servicio)
+                     INMUNODEPRIMIDOS, Servicio)
 from .des import Pacientes, Recorrido, personas_en_sala, simular
 
 ESCALA_DIA = {0: 1.06, 1: 1.00, 2: 1.00, 3: 0.96, 4: 0.88}   # lunes más cargado, viernes menos
@@ -123,6 +123,12 @@ def realizar_dia(agenda: pd.DataFrame, servicio: Servicio, m: Mundo,
     pac = Pacientes(hora_cita=vis["hora_agendada"].to_numpy(float),
                     llegada=llegada, curva=curva, urgencia=vis["urgencia"].to_numpy(),
                     ventanilla=t_vent, box1=box1, box2=box2)
+    if servicio.prioriza_avisos:
+        agendado = ~vis["urgencia"].to_numpy()
+        pac.prioritario = vis["programa"].isin(INMUNODEPRIMIDOS).to_numpy() & agendado & (not servicio.solo_ayuno)
+        ayuno = vis["tipo"].isin(["Sangre en ayuno", "Curva de glucosa"]).to_numpy() & agendado
+        desde = np.fmax(llegada, vis["hora_agendada"].to_numpy(float))
+        pac.limite_espera = np.where(ayuno, desde + servicio.limite_ayuno, np.nan)
     factores = [m.velocidad_func[tm] for tm in servicio.funcionarias]
     medias = np.array([m.acompanantes[(g, t)] for g, t in zip(vis["grupo"], vis["tipo"])])
     acomp = rng.poisson(medias)

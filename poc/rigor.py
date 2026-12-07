@@ -30,6 +30,7 @@ comporta la herramienta frente a situaciones distintas, no cuánto mejoraría la
 """
 from __future__ import annotations
 
+import copy
 import dataclasses
 import os
 import time
@@ -40,8 +41,9 @@ import numpy as np
 import pandas as pd
 
 from .config import (DURACION_FRANJA, HORIZONTE_MIN, JORNADA_MIN, N_FRANJAS, PUESTOS_MAX, SILLAS, Mundo,
-                     Servicio)
+                     INMUNODEPRIMIDOS, Servicio)
 from .des import _presentes
+AYUNO = ("Sangre en ayuno", "Curva de glucosa")
 from .dotacion import VENTANILLAS_MAX, dotacion_necesaria
 from .mundo import DiaVirtual, generar_agenda, generar_mundo, realizar_dia, servicio_del_dia
 from .pronostico import Estado, muestrear_dia, pronosticar, suponer_sin_confirmar
@@ -190,8 +192,46 @@ def referencia(modelo: Modelo, agenda: pd.DataFrame, servicio: Servicio, replica
     return Referencia(ag, ur)
 
 
+def razon_por_funcionaria(registro: pd.DataFrame, t: float, modelo: Modelo, minimo: int = 5) -> dict:
+    """Cuánto más se demora cada funcionaria de lo que el modelo aprendió, con sus tomas del día hasta t
+    (media geométrica de duración real / esperada). Solo funcionarias con al menos `minimo` tomas."""
+    md = modelo.despacho
+    r = registro[registro["fin1"] <= t]
+    out = {}
+    for f_, g in r.groupby("func1"):
+        if len(g) >= minimo:
+            esperado = np.array([md.box[x][0] * md.velocidad.get(f_, 1.0) for x in g["tipo"]])
+            out[f_] = float(np.exp(np.mean(np.log((g["fin1"] - g["llamado1"]).to_numpy(float) / esperado))))
+    return out
+
+
+def modelo_del_dia(modelo: Modelo, registro: pd.DataFrame, t: float, correcciones: frozenset) -> Modelo:
+    """Correcciones de la Tabla de límites del informe, aplicadas cuando el detector ya avisó:
+    - "funcionaria": la funcionaria que se demora 30 % más de lo aprendido pasa a su velocidad de hoy;
+    - "anticipacion": la anticipación de los agendados se corre en lo que hoy llegan antes o después
+      de lo aprendido (con los que ya confirmaron en ventanilla, al menos 10, si el corrimiento supera 5 min);
+    - "anticipacion_antes": lo mismo, pero solo cuando hoy llegan antes de lo aprendido."""
+    if not correcciones:
+        return modelo
+    m = copy.deepcopy(modelo)
+    if "funcionaria" in correcciones:
+        for f_, razon in razon_por_funcionaria(registro, t, modelo).items():
+            if razon > 1.3:
+                m.despacho.velocidad[f_] = modelo.despacho.velocidad.get(f_, 1.0) * razon
+    if "anticipacion" in correcciones or "anticipacion_antes" in correcciones:
+        r = registro[(registro["confirmacion"] <= t) & ~registro["urgencia"].astype(bool)]
+        if len(r) >= 10:
+            ml = modelo.llegadas
+            aprendido = np.array([ml.adelanto_media[(g, x)] for g, x in zip(r["grupo"], r["tipo"])], float)
+            corrimiento = float(np.mean(r["llegada"].to_numpy(float) - r["hora_agendada"].to_numpy(float) - aprendido))
+            # "anticipacion_antes": solo cuando hoy llegan antes de lo aprendido (la llegada masiva anticipada)
+            if abs(corrimiento) > 5 and ("anticipacion" in correcciones or corrimiento < 0):
+                m.llegadas.adelanto_media = {k: v + corrimiento for k, v in ml.adelanto_media.items()}
+    return m
+
+
 def detectar(registro: pd.DataFrame, t: float, ref: Referencia, modelo: Modelo,
-             anunciado: pd.DataFrame | None = None) -> list[tuple[str, str]]:
+             anunciado: pd.DataFrame | None = None, por_funcionaria: bool = False) -> list[tuple[str, str]]:
     """Señales de que el día se sale de lo aprendido. Devuelve (sentido, motivo); sentido es
     'sobrecarga' (habrá más trabajo del que se planificó) o 'holgura' (habrá menos)."""
     md = modelo.despacho
@@ -215,6 +255,10 @@ def detectar(registro: pd.DataFrame, t: float, ref: Referencia, modelo: Modelo,
         razon = float(np.median((hecho["fin1"] - hecho["llamado1"]).to_numpy(float) / esperado))
         if razon > 1.3:
             out.append(("sobrecarga", f"Las tomas de la última hora duran {100 * (razon - 1):.0f} % más de lo aprendido"))
+    if por_funcionaria:
+        for f_, razon in razon_por_funcionaria(r, t, modelo).items():
+            if razon > 1.3:
+                out.append(("sobrecarga", f"{f_} se demora {100 * (razon - 1):.0f} % más de lo aprendido"))
     vent = r[(r["confirmacion"] <= t) & (r["confirmacion"] > t - 60)]
     if len(vent) >= 6:
         razon = float(np.median((vent["confirmacion"] - vent["llamado_v"]).to_numpy(float)) / md.ventanilla[0])
@@ -235,7 +279,12 @@ def detectar(registro: pd.DataFrame, t: float, ref: Referencia, modelo: Modelo,
 
 # ------------------------------------------------------------------ un día con la herramienta
 def con_herramienta(modelo: Modelo, agenda: pd.DataFrame, turno: Servicio, m: Mundo, semilla: int,
-                    tope: int, modo_defecto: bool = True):
+                    tope: int, modo_defecto: bool = True, correcciones: frozenset = frozenset()):
+    if "prioridad" in correcciones:
+        turno = dataclasses.replace(turno, prioriza_avisos=True)
+    if "ayuno" in correcciones:
+        turno = dataclasses.replace(turno, prioriza_avisos=True, solo_ayuno=True)
+    base = modelo
     sala = modelo.ocupacion.umbral
     pre = dotacion_necesaria(modelo, agenda, turno, replicas=8, semilla=1, tope_puestos=tope, sala_max=sala)
     serv = con_plan(turno, pre.puestos, pre.ventanillas)
@@ -257,11 +306,14 @@ def con_herramienta(modelo: Modelo, agenda: pd.DataFrame, turno: Servicio, m: Mu
             cambios += 1
 
     for t in range(0, JORNADA_MIN, PASO):
+        if dudoso and t > 0:
+            modelo = modelo_del_dia(base, estado_hasta(dia.registro, t).registro, t, correcciones - {"prioridad", "ayuno"})
         est = estado_visible(dia.registro, t, agenda, modelo) if t > 0 else None
         if t > 0 and t % CADA_DETECTOR == 0:
-            senales = detectar(dia.registro, t, ref, modelo, pd.DataFrame(anunciado) if anunciado else None)
+            senales = detectar(dia.registro, t, ref, modelo, pd.DataFrame(anunciado) if anunciado else None,
+                               por_funcionaria="funcionaria" in correcciones)
             sobre = [x for s_, x in senales if s_ == "sobrecarga"]
-            if senales and modo_defecto:
+            if senales and (modo_defecto or correcciones):
                 dudoso = True
             if sobre and primera is None:
                 primera, motivos = t, sobre
@@ -381,6 +433,22 @@ def medir(dia: DiaVirtual, servicio: Servicio, anunciado: pd.DataFrame | None, u
         "Horas de personal": float(sum(pp) + sum(vv)) * DURACION_FRANJA / 60,
         "Último paciente sale": float(np.nanmax(np.where(np.isnan(r["fin2"]), r["fin1"], r["fin2"]))),
     }
+    # Grupos que el problema pone primero: quien viene en ayuno (el examen se invalida si espera demasiado)
+    # y los inmunodeprimidos de Oncología y Trasplante (no conviene que esperen con la sala llena).
+    ayuno = r["tipo"].isin(AYUNO).to_numpy()
+    fila["Ayuno: esperan más de 30 min (%)"] = 100 * float(np.nanmean(en_sala[ayuno] > LARGA)) if ayuno.any() else np.nan
+    fila["Ayuno: espera en la sala P90 (min)"] = _p90(en_sala[ayuno])
+    inmuno = r["programa"].isin(INMUNODEPRIMIDOS).to_numpy()
+    llena = pers > SILLAS
+    sale_i, fin_i = r["sale"].to_numpy(float), r["fin_aus"].to_numpy(float)
+    minutos_llena = []
+    for i in np.flatnonzero(inmuno & ~np.isnan(ll1)):
+        a, b = int(lleg[i]), min(int(ll1[i]), len(llena))
+        m_ = llena[a:b].copy()
+        if not np.isnan(sale_i[i]):                      # salió de la sala y volvió: ese rato no cuenta
+            m_[max(0, int(sale_i[i]) - a):max(0, int(fin_i[i]) - a)] = False
+        minutos_llena.append(int(m_.sum()))
+    fila["Inmunodeprimidos: minutos con la sala llena (prom.)"] = float(np.mean(minutos_llena)) if minutos_llena else 0.0
     if anunciado is not None and len(anunciado):
         fila["Error del pronóstico (min)"] = float(np.nanmean(np.abs(ll1 - r["mediana"].to_numpy(float))[ag]))
     pac = pd.DataFrame({"id_visita": r["id_visita"], "urgencia": urg, "cita": cita, "llegada": lleg,
