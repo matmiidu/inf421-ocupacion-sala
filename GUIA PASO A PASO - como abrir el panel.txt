@@ -293,7 +293,7 @@ D4. El resto de las paginas
                           de dia, imprevistos y prueba de estres.
                           Tiene pestanas internas arriba.
   Escenarios            : los 81 escenarios y la hipotesis.
-  Verificacion          : las cinco pruebas de que calcula bien.
+  Verificacion          : las tres pruebas de que calcula bien.
 Estas paginas ya vienen calculadas: solo se miran.
 
 
@@ -387,7 +387,7 @@ PARTE G. QUE CONTIENE LA CARPETA
                               pronostico, dotacion, validacion.
   datos\poc.db                Base de datos SQLite con los dias
                               simulados y los resultados ya calculados.
-  tests\                      38 pruebas automaticas del codigo.
+  tests\                      37 pruebas automaticas del codigo.
   requirements.txt            Lista de librerias que se instalan.
   .venv\                      Aparece despues de la primera vez: son
                               las librerias instaladas. No tocar.

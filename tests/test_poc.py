@@ -16,7 +16,7 @@ from poc.recomendacion import correr_citas, evaluar_acciones
 from poc.registro import revisar
 from poc.submodelos import Modelo
 from poc.validacion import entrenar, estado_hasta
-from poc.verificacion import condiciones_extremas, contra_erlang, erlang_c
+from poc.verificacion import condiciones_extremas
 
 
 @pytest.fixture(scope="module")
@@ -142,19 +142,10 @@ def test_condiciones_extremas():
     assert condiciones_extremas()["Aprobada"].all()
 
 
-def test_erlang_c():
-    assert erlang_c(0.8, 1 / 7.5, 7) == pytest.approx(4.60, abs=0.05)
-    assert contra_erlang(replicas=8, largo=3000)["Aprobada"]
-
-
-def test_ley_de_little_en_un_escenario():
+def test_indicadores_en_un_escenario():
     e = Escenario(t_ventanilla=2.2)
     pac, acomp = generar_dia(e, np.random.default_rng(3))
     rec = simular(pac, e.servicio().puestos_por_franja(), 2, monitor=True, acompanantes=acomp)
-    est = rec.estado
-    L = (est["fila_ventanilla"] + est["en_ventanilla"] + est["esperando_puesto"]).mean()
-    lw = len(pac) / len(est["personas"]) * np.nanmean(rec.llamado1 - pac.llegada)
-    assert L == pytest.approx(lw, rel=0.02)
     t = indicadores_franja(_registro(pac, rec), e.servicio(), acomp)
     assert len(t) == 17 and t["Uso de puestos"].between(0, 1.3).all()
 

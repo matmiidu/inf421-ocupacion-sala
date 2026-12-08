@@ -2,7 +2,7 @@
 
 - Escenarios (etapa 4): calibración del escenario base, diseño factorial de 81 escenarios con
   30 réplicas, barrido de la tasa de llegada para contrastar la hipótesis y sensibilidad.
-- Verificación y validación (etapa 5): las cinco pruebas del marco metodológico.
+- Verificación y validación (etapa 5): las tres pruebas que el informe usa para verificar el software.
 - Modelo que aprende (sugerencia del profesor): validación por submodelo y calibración en el
   tiempo con días que el modelo no vio.
 - Pruebas de rigor (profesor, 25-11): sin y con la herramienta, tipos de día, imprevistos y
@@ -48,20 +48,16 @@ def experimentar() -> None:
     barrido = escenarios.barrido_tasa(tv)
     hip = escenarios.contraste_hipotesis(barrido)
     conc = verificacion.contra_estado_verdadero(tv)
-    little = verificacion.ley_de_little(tv)
-    erl = verificacion.contra_erlang()
     _guardar({
         "esc_factorial": escenarios.factorial(tv),
         "esc_barrido": barrido,
         "esc_sensibilidad": escenarios.sensibilidad(tv),
         "ver_concordancia": conc,
-        "ver_little": little,
         "ver_extremos": verificacion.condiciones_extremas(),
         "ver_resumen": pd.DataFrame([{"clave": k, "valor": json.dumps(v, ensure_ascii=False, default=float)} for k, v in {
-            "t_ventanilla": tv, "hipotesis": hip, "erlang": erl,
+            "t_ventanilla": tv, "hipotesis": hip,
             "validez": verificacion.validez_aparente(tv),
             "concordancia": float(conc["Concuerda"].mean()),
-            "little_max": float(little["Diferencia relativa"].max()),
         }.items()]),
     })
 

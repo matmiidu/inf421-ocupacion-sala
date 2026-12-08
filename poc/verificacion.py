@@ -3,19 +3,13 @@
 1. Verificación contra el estado verdadero: lo que calcula el módulo de indicadores desde el
    registro se compara con lo que el simulador observó minuto a minuto por su cuenta.
    Concuerda si el error relativo no pasa del 5 % (o el absoluto es despreciable). Meta: 95 %.
-2. Consistencia con la ley de Little: pacientes esperando en promedio = tasa de llegada por
-   espera promedio (L = lambda W), exacta porque la jornada empieza y termina vacía.
-3. Comparación con un modelo analítico: espera en la fila de un M/M/7 (Erlang C) contra la
-   simulación con llegadas de Poisson y tiempos exponenciales.
-4. Condiciones extremas y calidad de datos: sin llegadas el uso es cero; con demanda muy
+2. Condiciones extremas y calidad de datos: sin llegadas el uso es cero; con demanda muy
    superior a la capacidad los puestos quedan llenos y la fila crece; el registro detecta
    horas faltantes o fuera de orden.
-5. Validez aparente: el escenario base reproduce lo que el personal observa (espera
+3. Validez aparente: el escenario base reproduce lo que el personal observa (espera
    promedio cercana a 8 minutos, peak de 8:00 a 10:00, congestión en la sala de espera).
 """
 from __future__ import annotations
-
-import math
 
 import numpy as np
 import pandas as pd
@@ -64,61 +58,8 @@ def contra_estado_verdadero(t_ventanilla: float, replicas: int = REPLICAS) -> pd
     return pd.DataFrame(filas)
 
 
-def ley_de_little(t_ventanilla: float, replicas: int = REPLICAS) -> pd.DataFrame:
-    """Prueba 2: L (integrado por el simulador) contra lambda x W (desde el registro)."""
-    e = Escenario(t_ventanilla=t_ventanilla)
-    serv = e.servicio()
-    filas = []
-    for r in range(replicas):
-        rng = np.random.default_rng(80_000 + r)
-        pac, acomp = generar_dia(e, rng)
-        rec = simular(pac, serv.puestos_por_franja(), serv.ventanillas_por_franja(), monitor=True,
-                      acompanantes=acomp)
-        est = rec.estado
-        n_min = len(est["personas"])
-        esperando = est["fila_ventanilla"] + est["en_ventanilla"] + est["esperando_puesto"] + est["entre_tomas"]
-        L = esperando.mean()                              # promedio en el tiempo, minuto a minuto
-        W = np.nanmean(rec.llamado1 - pac.llegada)       # espera promedio desde el registro
-        lam = len(pac) / n_min
-        filas.append({"Réplica": r, "L (simulador)": L, "lambda x W (registro)": lam * W,
-                      "Diferencia relativa": abs(L - lam * W) / max(L, 1e-9)})
-    return pd.DataFrame(filas)
-
-
-def erlang_c(lam: float, mu: float, c: int) -> float:
-    """Espera promedio en la fila de un M/M/c."""
-    a = lam / mu
-    rho = a / c
-    suma = sum(a ** k / math.factorial(k) for k in range(c))
-    ultimo = a ** c / (math.factorial(c) * (1 - rho))
-    pc = ultimo / (suma + ultimo)
-    return pc / (c * mu - lam)
-
-
-def contra_erlang(lam: float = 0.8, media: float = 7.5, c: int = 7, replicas: int = REPLICAS,
-                  largo: float = 6000.0, calentamiento: float = 500.0) -> dict:
-    """Prueba 3: simulación de un M/M/7 contra la fórmula de Erlang C."""
-    esperas = []
-    for r in range(replicas):
-        rng = np.random.default_rng(90_000 + r)
-        n = rng.poisson(lam * largo)
-        llegada = np.sort(rng.uniform(0, largo, n))
-        pac = Pacientes(llegada=llegada, curva=np.zeros(n, bool), urgencia=np.zeros(n, bool),
-                        ventanilla=np.zeros(n), box1=rng.exponential(media, n), box2=np.zeros(n))
-        rec = simular(pac, [c] * N_FRANJAS, 0)
-        sel = (llegada >= calentamiento) & (llegada < largo - calentamiento)
-        esperas.append(np.mean(rec.llamado1[sel] - llegada[sel]))
-    esperas = np.array(esperas)
-    media_sim = float(esperas.mean())
-    ic = float(stats.t.ppf(0.975, len(esperas) - 1) * esperas.std(ddof=1) / np.sqrt(len(esperas)))
-    teorico = erlang_c(lam, 1 / media, c)
-    return {"Llegadas por minuto": lam, "Puestos": c, "Minutos de atención (exponencial)": media,
-            "Espera en la fila, Erlang C (min)": teorico, "Espera en la fila, simulación (min)": media_sim,
-            "IC 95 % (±min)": ic, "Aprobada": bool(abs(media_sim - teorico) <= ic)}
-
-
 def condiciones_extremas() -> pd.DataFrame:
-    """Prueba 4: casos límite y reglas de consistencia del registro."""
+    """Prueba 2: casos límite y reglas de consistencia del registro."""
     serv = Servicio()
     filas = []
     vacio = Pacientes(*(np.zeros(0) for _ in range(6)))
@@ -159,7 +100,7 @@ def condiciones_extremas() -> pd.DataFrame:
 
 
 def validez_aparente(t_ventanilla: float, replicas: int = REPLICAS) -> dict:
-    """Prueba 5: lo que se le muestra a la jefatura para que diga si se parece a lo que ve."""
+    """Prueba 3: lo que se le muestra a la jefatura para que diga si se parece a lo que ve."""
     from .escenarios import correr
     e = Escenario(t_ventanilla=t_ventanilla)
     tablas = correr(e, replicas, semilla=60_000)

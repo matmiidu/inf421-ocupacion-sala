@@ -24,7 +24,7 @@ pip install -r requirements.txt
 python -m poc.preparar        # crea datos/poc.db y precalcula escenarios, verificación, validación y pruebas de rigor (unos 15 minutos)
 python -m poc.rigor           # vuelve a correr solo las pruebas de rigor (usa todos los núcleos del computador)
 streamlit run app.py          # abre el panel en http://localhost:8501
-python -m pytest              # 38 pruebas automatizadas
+python -m pytest              # 37 pruebas automatizadas
 ```
 
 ## Páginas
@@ -35,7 +35,7 @@ python -m pytest              # 38 pruebas automatizadas
 | Ventanilla (uso real) | Personal | Tótem, ventanilla y puestos con personas reales y la hora del computador; filas con quién sigue; a qué hora llaman y sale cada uno; qué hacer ahora. Turno y agenda del día (planilla CSV opcional). Registro aparte de la simulación; al cerrar el día, el modelo aprende de él | OE1 y sugerencias del profesor |
 | Plan del día | Jefatura | Cuántas personas hacen falta en recepción y en los puestos en cada franja; mapa de calor; espera por etapa; citas que conviene correr; patrón histórico | OE3 |
 | Escenarios | Informe | 81 escenarios con 30 réplicas; contraste de la hipótesis de diagnóstico; sensibilidad; probar un escenario | OE2 y OE4 |
-| Verificación | Informe | Las cinco pruebas: estado verdadero, ley de Little, Erlang C, condiciones extremas y validez aparente | OE5 |
+| Verificación | Informe | Las tres pruebas: estado verdadero, condiciones extremas y calidad de datos, y validez aparente | OE5 |
 | El modelo que aprende | Informe | Los tres submodelos del profesor (llegadas, despacho y ocupación física), cómo aprenden y su validación con MAE, RMSE y una referencia sin modelo | Sugerencia del profesor |
 | Pruebas de rigor | Informe | Cada día de prueba vivido sin y con la herramienta con los mismos pacientes; 10 tipos de día (de un día común a extremos impensables) clasificados como "como lo espera", "a medias" o "fuera de lugar"; detector de imprevistos con modo por defecto; prueba de estrés hasta x2,5 la demanda; frases para el informe | Sugerencia del profesor del 25-11 |
 | Cómo funciona | Todos | Qué dijo el profesor y cómo quedó, alineación con el informe 2, qué significa cada número y alcances | |
@@ -53,7 +53,7 @@ python -m pytest              # 38 pruebas automatizadas
 4. **Ventanilla (uso real).** Anotar a un compañero como paciente real: tótem, ventanilla, confirmar y puesto. Si la
    presentación es fuera del horario (8:00 a 16:30), usar "Probar a otra hora". Al terminar, "Borrar lo de hoy".
 5. **Plan del día.** La dotación recomendada para todo el día y dónde sobra personal.
-6. **Escenarios y Verificación.** La hipótesis del informe 2 y las cinco pruebas aprobadas.
+6. **Escenarios y Verificación.** La hipótesis del informe 2 y las tres pruebas de verificación aprobadas.
 7. **Imprevisto en vivo.** De vuelta en la Simulación, "Provocar un imprevisto" (accidente o brote) y avanzar el
    reloj: el detector avisa que el día se sale de lo aprendido y ofrece el modo por defecto.
 8. **Pruebas de rigor.** Sin y con la herramienta en días comunes, la tabla de tipos de día, el detector y dónde se

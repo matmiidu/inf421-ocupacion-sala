@@ -1090,17 +1090,13 @@ def pagina_verificacion():
                 "<div class='sub'>¿La herramienta calcula bien? El error del pronóstico está en El modelo que aprende</div></div></div>",
                 unsafe_allow_html=True)
     res = leer_resumen()
-    erl, val = res["erlang"], res["validez"]
+    val = res["validez"]
     ext = db.leer("ver_extremos")
     filas = [
         ("1. Contra el estado verdadero", f"{coma(100 * res['concordancia'], 1)} % de las franjas concuerdan",
          "Meta: al menos 95 %", res["concordancia"] >= 0.95),
-        ("2. Ley de Little", f"diferencia máxima {coma(100 * res['little_max'], 1)} %",
-         "L = tasa x espera, en 30 réplicas", res["little_max"] < 0.02),
-        ("3. Erlang C (M/M/7)", f"{coma(erl['Espera en la fila, simulación (min)'], 2)} contra {coma(erl['Espera en la fila, Erlang C (min)'], 2)} min",
-         f"dentro del intervalo de ±{coma(erl['IC 95 % (±min)'], 2)}", erl["Aprobada"]),
-        ("4. Extremos y calidad de datos", f"{int(ext['Aprobada'].sum())} de {len(ext)} pruebas", "automatizadas con pytest", bool(ext["Aprobada"].all())),
-        ("5. Coincide con lo declarado", f"espera promedio {coma(val['Espera promedio (min)'], 1)} min",
+        ("2. Extremos y calidad de datos", f"{int(ext['Aprobada'].sum())} de {len(ext)} pruebas", "automatizadas con pytest", bool(ext["Aprobada"].all())),
+        ("3. Coincide con lo declarado", f"espera promedio {coma(val['Espera promedio (min)'], 1)} min",
          "declarado: 8 min; peak 8:00 a 10:00" + (" (sí)" if val["Peak entre 8:00 y 10:00"] else " (no)"),
          val["Reproduce los 8 minutos declarados"] and val["Peak entre 8:00 y 10:00"]),
     ]
@@ -1111,19 +1107,10 @@ def pagina_verificacion():
     c = db.leer("ver_concordancia")
     tabla(c.groupby("Indicador").agg(**{"Franjas comparadas": ("Concuerda", "size"), "Concuerdan (%)": ("Concuerda", lambda x: 100 * x.mean()),
                                          "Error medio": ("Calculado", lambda x: 0)}).drop(columns="Error medio").reset_index())
-    st.markdown("#### 2. Ley de Little")
-    lt = db.leer("ver_little")
-    res_l = lt.drop(columns="Réplica").agg(["mean", "min", "max"])
-    res_l.index = ["Promedio", "Mínimo", "Máximo"]
-    tabla(res_l.reset_index().rename(columns={"index": ""}), decimales=3)
-    st.markdown("#### 3. Modelo analítico")
-    st.markdown(f"Con {coma(erl['Llegadas por minuto'], 1)} llegadas por minuto, 7 puestos y {coma(erl['Minutos de atención (exponencial)'], 1)} "
-                f"minutos de atención exponencial, la fórmula de Erlang C da {coma(erl['Espera en la fila, Erlang C (min)'], 2)} minutos "
-                f"de espera en la fila y la simulación {coma(erl['Espera en la fila, simulación (min)'], 2)} ± {coma(erl['IC 95 % (±min)'], 2)}.")
-    st.markdown("#### 4. Condiciones extremas y calidad de datos")
+    st.markdown("#### 2. Condiciones extremas y calidad de datos")
     e2 = ext.copy(); e2["Aprobada"] = e2["Aprobada"].map({1: "Sí", 0: "No", True: "Sí", False: "No"})
     tabla(e2)
-    st.markdown("#### 5. Coincide con lo declarado por el servicio")
+    st.markdown("#### 3. Coincide con lo declarado por el servicio")
     st.markdown(f"- Espera promedio del escenario base: **{coma(val['Espera promedio (min)'], 1)} min** (± {coma(val['IC 95 % (±min)'], 1)}); "
                 "el servicio declaró 8 minutos.\n"
                 f"- Franja con más llegadas: {val['Franja con más llegadas']} (declarado: peak de 8:00 a 10:00).\n"
