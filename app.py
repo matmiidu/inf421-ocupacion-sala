@@ -1158,6 +1158,35 @@ def pagina_aprende():
                "Sesgo: + se pasa, − se queda corto. Sin modelo: decirle a cada paciente la hora de su cita, o suponer "
                "la sala igual al promedio de los días anteriores a esa hora.")
 
+    st.markdown("#### El mismo error en la hora peak y en el resto del día")
+    try:
+        pk = db.leer("validacion_peak")
+    except Exception:
+        pk = None
+    if pk is None or not len(pk):
+        st.caption("Falta calcularlo una vez:  python -m poc.error_tramos")
+    else:
+        pk = pk.copy()
+        pk["Tramo"] = np.where(pk["Tramo"].str.startswith("Hora peak"), "Hora peak", "Resto del día")
+        pk["Pronóstico"] = pk["Pronóstico"].replace({"Hora de llamado (min)": "Hora de llamado"})
+        mse_sin = pk[pk["Modelo"].str.startswith("Sin modelo")].set_index(["Pronóstico", "Tramo"])["MSE"]
+        pk["MSE frente a sin modelo"] = [
+            "" if m.startswith("Sin modelo") else
+            f"{'+' if c > 0 else ''}{coma(c, 1)} %" for m, c in
+            zip(pk["Modelo"], 100 * (pk["MSE"] / [mse_sin[(p, t)] for p, t in zip(pk["Pronóstico"], pk["Tramo"])] - 1))]
+        pk["Tramo"] = pk["Tramo"].where(pk["Tramo"].ne(pk["Tramo"].shift()) | pk["Pronóstico"].ne(pk["Pronóstico"].shift()), "")
+        pk["Pronóstico"] = pk["Pronóstico"].where(pk["Pronóstico"].ne(pk["Pronóstico"].shift()), "")
+        pk = pk.rename(columns={"N": "Casos"})[["Pronóstico", "Tramo", "Modelo", "Casos", "MAE", "RMSE", "MSE",
+                                               "MSE frente a sin modelo", "Sesgo"]]
+        tabla(pk, decimales=2)
+        st.caption("La sala se llena de 8:00 a 10:30: es la hora peak. Hora de llamado en la hora peak: los mismos "
+                   "464 pacientes de la tabla de arriba, llamados de 9:00 a 10:30 y pronosticados a las 9:00. En el "
+                   "resto del día: los llamados de 11:00 a 16:00, pronosticados a las 11:00, 13:00 y 14:30 para los 90 "
+                   "minutos siguientes. Sala: el mismo pronóstico de antes de abrir de la tabla de arriba, separado en "
+                   "los minutos de 8:00 a 10:30 y los de 10:30 a 16:30. MSE frente a sin modelo: cuánto más bajo (−) "
+                   "o más alto (+) es el MSE que el de no tener modelo en ese mismo tramo. Hora de llamado en minutos; "
+                   "sala en personas.")
+
     c1, c2, c3 = st.columns(3)
     with c1.container(border=True):
         st.markdown("**1. Llegadas**")
@@ -1371,6 +1400,45 @@ def pagina_rigor():
                            ("font-weight:700" if v == "A medias" else ""), subset=["Cómo se comporta el modelo"])
         tabla(vista, estilo=_clase)
         st.caption(f"Promedio de {n_dias} días por tipo.")
+
+        st.markdown("**Error del pronóstico frente a no tener modelo, en cada tipo de día**")
+        try:
+            er = db.leer("rigor_error_ref")
+        except Exception:
+            er = None
+        if er is None or not len(er):
+            st.caption("Falta calcularlo una vez:  python -m poc.error_tramos")
+        else:
+            cual_e = st.segmented_control("Pronóstico", ["Hora de llamado (min)", "Personas en la sala"],
+                                          default="Hora de llamado (min)", key="rig_err")
+            g = er[er["Pronóstico"] == (cual_e or "Hora de llamado (min)")]
+            mo = g[g["Modelo"] == "Calibrado"].set_index("tipo")
+            sm = g[~g["Modelo"].eq("Calibrado")].set_index("tipo").reindex(mo.index)
+            cambio = 100 * (mo["MSE"] / sm["MSE"] - 1)
+            ve = pd.DataFrame({
+                "Tipo de día": [nombre.get(t, t) for t in mo.index],
+                "Días": mo["Días"].astype(int).to_numpy(), "Casos": mo["N"].astype(int).to_numpy(),
+                "MSE sin modelo": sm["MSE"].to_numpy(), "MSE del modelo": mo["MSE"].to_numpy(),
+                "MSE frente a sin modelo": [f"{'+' if c > 0 else ''}{coma(c, 0)} %" for c in cambio],
+                "RMSE sin / con modelo": [f"{coma(a, 1)} / {coma(b, 1)}" for a, b in zip(sm["RMSE"], mo["RMSE"])],
+                "Sesgo sin / con modelo": [f"{coma(round(a, 1) + 0.0, 1)} / {coma(round(b, 1) + 0.0, 1)}"
+                                           for a, b in zip(sm["Sesgo"], mo["Sesgo"])],
+            })
+
+            def _peor(sty):
+                return sty.map(lambda v: f"color:{ROJO}; font-weight:700" if isinstance(v, str) and v.startswith("+")
+                               else "", subset=["MSE frente a sin modelo"])
+            tabla(ve, decimales=1, estilo=_peor, height=35 * (len(ve) + 1) + 3)
+            if (cual_e or "").startswith("Personas"):
+                st.caption("Sala pronosticada antes de abrir, minuto a minuto de 8:00 a 16:30. Sin modelo: el promedio "
+                           "de los días anteriores a esa hora, que no sabe si hoy viene más o menos gente. Personas.")
+            else:
+                st.caption("Hora de llamado pronosticada a las 9:00 para quienes llaman entre 9:00 y 10:30, como en la "
+                           "tabla de validación. Sin modelo: la hora de la cita (a una urgencia, la hora en que llegó). "
+                           "Minutos.")
+            st.caption("Los mismos días de prueba de esta página, con el turno de siempre (sin la herramienta) y el "
+                       "mismo modelo calibrado, que nunca vio estos tipos de día. MSE frente a sin modelo: cuánto más "
+                       "bajo (−) o más alto (+, en rojo) es el MSE del modelo. Sesgo: + se pasa, − se queda corto.")
         elegido = st.selectbox("Detalle de un tipo de día", cl["tipo"].tolist(), format_func=nombre.get, key="rig_tipo")
         st.markdown(f"**{nombre[elegido]}.** {cat.set_index('tipo').loc[elegido, 'descripcion']}")
         tabla(_formato_tabla_comparar(rigor.comparar(dias, elegido)), decimales=1)
